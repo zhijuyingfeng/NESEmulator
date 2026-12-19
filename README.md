@@ -5,6 +5,9 @@ core v0.1 API 已冻结：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU�
 2C02 PPU、APU 2A03、区域调度（NTSC/PAL/Dendy）、完整版本化存档/读档与帧循环。
 **F0 桌面前端 MVP** 已实现（`crates/nes-app`，SDL3 窗口/输入/音频 + egui UI，
 打开 ROM、暂停、重置、全屏、缩放、音量、键位/手柄映射、存档/读档、设置持久化）。
+**F1 桌面发布** 已实现：图标、Linux deb/AppImage、Windows zip/Inno Setup 安装器
+（含 `.nes` 文件关联）、macOS `.app`/dmg（可选签名与公证），以及三平台 CI 构建与
+tag 发布流程。
 
 ## 构建与测试
 
@@ -16,7 +19,14 @@ cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 60 --wav /tmp
 
 # 桌面前端（首次构建 SDL3/egui 较慢，Linux 需要 cmake 与 X11/Wayland 开发头）
 cargo run --release -p nes-app -- game.nes
+
+# 本地打包
+./scripts/package-linux.sh        # deb + AppImage
+pwsh scripts/package-windows.ps1  # zip + Inno Setup 安装器
+bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 ```
+
+发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + `SHA256SUMS`）。
 
 ## 测试 ROM
 
@@ -38,4 +48,5 @@ cargo run --release -p nes-app -- game.nes
 - [Mapper 测试记录](docs/mapper-tests.md)
 - [Core v0.1 验收记录](docs/core-v0.1.md)
 - [F0 桌面前端](docs/f0-desktop.md)
+- [F1 桌面发布](docs/f1-desktop.md)
 - [ADR 0001：F0 前端选型](docs/adr/0001-f0-desktop-frontend.md)

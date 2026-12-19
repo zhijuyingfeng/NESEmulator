@@ -143,6 +143,7 @@ impl Emulator {
 | macOS | `aarch64-apple-darwin` / `x86_64-apple-darwin` | Xcode/CMake，SDL3 framework；可做 universal | **必须在 Mac 上构建/签名** |
 | Android | `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android` | `cargo-ndk` + Gradle + SDL3 的 SDLActivity 模板 | ROM 导入用 SAF；商店上架时用用户自选文件 |
 | iOS | `aarch64-apple-ios`（+ 模拟器 target） | Rust 静态库 + Xcode 工程，链接 SDL3 静态库 | **需要 Mac + 签名**；文件导入走 Files/UTI；支持 MFi 手柄 |
+| 打包 | Linux deb/AppImage、Windows zip + Inno Setup、macOS .app/dmg（可选签名/公证） | 脚本在 `scripts/package-*`；CI tag `v*` 发布 | 见 [f1-desktop.md](./f1-desktop.md) |
 | Web | `wasm32-unknown-emscripten` | Emscripten + SDL3 Emscripten 端口，`-sUSE_SDL=3` 或自行编译 SDL3 | 单线程即可（核心不需要线程，避免 COOP/COEP）；ROM 通过 `<input type=file>`；存档写 IndexedDB/IDBFS；音频需用户手势解锁 |
 | HarmonyOS | `aarch64-unknown-linux-ohos`（另有 armv7 / x86_64） | SDL3 `openharmony-project`：ArkTS host + hvigor + OHOS NDK CMake，Rust 编译成 aarch64 静态库/C 库，由 `libmain.so` 链接 | 需要 DevEco Studio（仅 Windows/macOS）处理签名证书；当前 SDL3 鸿蒙后端**无手柄/文件对话框**，先用触屏 + ArkTS 文件选择器（NAPI）；AppGallery 上架需华为开发者账号 |
 

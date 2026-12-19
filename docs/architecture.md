@@ -316,7 +316,17 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - 性能：核心帧耗时与 FPS 在顶栏以 ms/frame 显示；UI 固定 60 Hz 循环，
   `--smoke-frames N` 在 dummy 驱动下用于 CI 冒烟（确定性地每个 UI 帧推进一个
   模拟帧，断言 `emulated_frames == N`，并在结束时做一次槽 6 的存档/读档字节往返）。
-- 限制见 [f0-desktop.md](./f0-desktop.md)。
+- 打包（F1）：`assets/icon/`（`scripts/gen-icons.py` 生成的 PNG/ICO/ICNS/原始 RGBA）、
+  `assets/linux/`（`.desktop` + MIME）、`assets/macos/Info.plist.in` 与
+  `entitlements.plist`、`assets/windows/nes-app.iss`；打包脚本
+  `scripts/package-{linux,macos}.sh`、`scripts/package-windows.ps1`。
+  Windows exe 的图标/版本资源由 `crates/nes-app/build.rs`（`winresource`）嵌入；
+  运行时窗口图标来自内嵌的 64×64 RGBA，应用标识符
+  `io.github.zhijuyingfeng.nesemulator` 通过 `SDL_SetAppMetadata` 设置。
+- 数据目录与文件关联：`SDL_GetPrefPath("NESEmulator", "nes-app")`（可用
+  `NES_APP_DATA_DIR` 覆盖）；Linux `.desktop`/MIME `*.nes`、Windows 安装器注册表
+  关联、macOS `CFBundleDocumentTypes`（Finder 打开经 SDL `DropFile` 进入应用）。
+- 限制与验收清单见 [f0-desktop.md](./f0-desktop.md) 与 [f1-desktop.md](./f1-desktop.md)。
 
 ## 无头工具
 

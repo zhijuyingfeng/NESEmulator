@@ -10,5 +10,9 @@
 - `src/input.rs`：键盘映射与 SDL3 Gamepad
 - `src/settings.rs`：设置 JSON、键位/手柄映射、数据目录与存档路径
 
-构建需要 CMake 与 Linux X11/Wayland 开发头文件（SDL3 从源码静态构建），
+构建需要 CMake 与 Linux X11/Wayland/音频/手柄开发头文件（SDL3 从源码静态构建），
 详见 [docs/f0-desktop.md](../../docs/f0-desktop.md)。
+
+打包（F1）：图标与资源在 `assets/`，`scripts/package-linux.sh`、
+`scripts/package-windows.ps1`、`scripts/package-macos.sh` 生成各平台产物，
+详见 [docs/f1-desktop.md](../../docs/f1-desktop.md)。

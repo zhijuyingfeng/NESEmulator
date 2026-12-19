@@ -15,7 +15,7 @@
 | 模拟器核心 | 纯 Rust 库 crate（`nes-core`，MSRV 1.85），当前使用 `std`，依赖 `serde`/`postcard` | 安全、无 GC、确定性、便于单元测试；可被任意前端/平台复用（`no_std + alloc` 仍是后续可选项） |
 | 平台层 | SDL3（Rust `sdl3` 0.23，从源码静态构建；`egui-sdl3` 0.5 / egui 0.38 需要 Rust 1.95） | 同一套窗口/输入/音频/手柄/触摸代码覆盖 Win/macOS/Linux/Android/iOS/Web(Emscripten)，**并且 SDL3 上游已正式支持 HarmonyOS/OpenHarmony** |
 | UI | egui（`egui-sdl3`，glow 后端） | 纯 Rust、即时模式、支持触屏、Web 也可用；未来做 CRT shader 时再换成 SDL3 GPU / wgpu 渲染 |
-| Web | Rust → `wasm32-unknown-emscripten` + SDL3 Emscripten 端口 | 复用同一份 SDL3 应用代码；如果 Emscripten 集成受阻，可退化为 `wasm32-unknown-unknown` + wasm-bindgen + web-sys 的薄 Web 壳（核心不变） |
+| Web | Rust → `wasm32-unknown-unknown` + `wasm-bindgen`（F2 采用，见 ADR 0002）；Emscripten/SDL3 为后备 | 复用同一份 SDL3 应用代码；如果 Emscripten 集成受阻，可退化为 `wasm32-unknown-unknown` + wasm-bindgen + web-sys 的薄 Web 壳（核心不变） |
 | HarmonyOS | SDL3 官方 `openharmony-project` 壳（ArkTS host）+ OHOS NDK CMake + Rust `aarch64-unknown-linux-ohos` | 上游 SDL3 已支持 HarmonyOS 5.0.4 (API 16)+；Rust 的 OHOS target 已是 Tier 2，`rustup` 可直接装 `rust-std` |
 | 序列化 | serde + postcard（或 bincode） | 存档/回放/rewind，确定性 |
 | 测试 | nestest、blargg 系列等测试 ROM + golden master | 用测试 ROM 作为准确度规范 |

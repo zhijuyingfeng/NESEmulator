@@ -1,0 +1,16 @@
+[package]
+name = "nes-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "WebAssembly bindings for the NES emulator core (F2 web frontend)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nes-core = { path = "../nes-core" }
+wasm-bindgen = "0.2.130"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

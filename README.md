@@ -7,7 +7,9 @@ core v0.1 API 已冻结：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU�
 打开 ROM、暂停、重置、全屏、缩放、音量、键位/手柄映射、存档/读档、设置持久化）。
 **F1 桌面发布** 已实现：图标、Linux deb/AppImage、Windows zip/Inno Setup 安装器
 （含 `.nes` 文件关联）、macOS `.app`/dmg（可选签名与公证），以及三平台 CI 构建与
-tag 发布流程。
+tag 发布流程。**F2 Web** 已实现：`crates/nes-web`（wasm-bindgen 导出）+ `web/`
+静态前端（Canvas、WebAudio、IndexedDB 存档、键盘/手柄/触屏输入），CI 用
+Chromium/Firefox/WebKit 冒烟并部署到 GitHub Pages。
 
 ## 构建与测试
 
@@ -24,6 +26,10 @@ cargo run --release -p nes-app -- game.nes
 ./scripts/package-linux.sh        # deb + AppImage
 pwsh scripts/package-windows.ps1  # zip + Inno Setup 安装器
 bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
+
+# Web 前端（需要 wasm32-unknown-unknown 与 wasm-bindgen CLI 0.2.130）
+./scripts/build-web.sh            # 输出 dist/web
+./scripts/serve-web.sh            # http://localhost:8080/
 ```
 
 发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + `SHA256SUMS`）；
@@ -52,4 +58,6 @@ bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 - [Core v0.1 验收记录](docs/core-v0.1.md)
 - [F0 桌面前端](docs/f0-desktop.md)
 - [F1 桌面发布](docs/f1-desktop.md)
+- [F2 Web 前端](docs/f2-web.md)
+- [ADR 0002：Web 前端选型](docs/adr/0002-web-frontend.md)
 - [ADR 0001：F0 前端选型](docs/adr/0001-f0-desktop-frontend.md)

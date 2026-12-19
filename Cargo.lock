@@ -741,6 +741,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nes-web"
+version = "0.1.2"
+dependencies = [
+ "nes-core",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

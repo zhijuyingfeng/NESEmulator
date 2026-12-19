@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#11131c">
+  <title>NES Emulator</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>NES Emulator</h1>
+    <div class="toolbar">
+      <label class="button primary">Open ROM<input id="rom-file" type="file" accept=".nes,.NES"></label>
+      <button id="pause" type="button">Pause</button>
+      <button id="reset" type="button">Reset</button>
+      <button id="save" type="button">Save</button>
+      <button id="load" type="button">Load</button>
+      <button id="fullscreen" type="button">Fullscreen</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage">
+      <div id="screen-wrap">
+        <canvas id="screen" width="256" height="240" aria-label="NES screen"></canvas>
+        <div id="drop-hint">Drop a <code>.nes</code> ROM here, or use <b>Open ROM</b></div>
+      </div>
+
+      <div id="touch-controls" class="touch hidden" aria-label="Touch controls">
+        <div class="dpad">
+          <button class="pad up" data-bit="0x10" type="button" aria-label="Up">▲</button>
+          <button class="pad left" data-bit="0x40" type="button" aria-label="Left">◀</button>
+          <button class="pad right" data-bit="0x80" type="button" aria-label="Right">▶</button>
+          <button class="pad down" data-bit="0x20" type="button" aria-label="Down">▼</button>
+        </div>
+        <div class="center-pad">
+          <button class="pill" data-bit="0x04" type="button">Select</button>
+          <button class="pill" data-bit="0x08" type="button">Start</button>
+        </div>
+        <div class="ab">
+          <button class="round b" data-bit="0x02" type="button">B</button>
+          <button class="round a" data-bit="0x01" type="button">A</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div id="status" class="status">No ROM loaded</div>
+      <div class="rows">
+        <div class="row"><span>ROM</span><span id="rom-name">-</span></div>
+        <div class="row"><span>Cartridge</span><span id="rom-info">-</span></div>
+        <div class="row"><span>FPS</span><span id="fps">-</span></div>
+        <div class="row"><span>ms/frame</span><span id="ms">-</span></div>
+        <div class="row"><span>Audio</span><span id="audio-status">click to enable</span></div>
+      </div>
+
+      <label class="control">
+        <span>Volume</span>
+        <input id="volume" type="range" min="0" max="1" step="0.01" value="0.6">
+        <output id="volume-value">60%</output>
+      </label>
+      <label class="control">
+        <span>Region</span>
+        <select id="region">
+          <option value="ntsc">NTSC</option>
+          <option value="pal">PAL</option>
+          <option value="dendy">Dendy</option>
+        </select>
+      </label>
+      <label class="control check">
+        <span>Touch controls</span>
+        <input id="touch-toggle" type="checkbox">
+      </label>
+
+      <h2>Save slots</h2>
+      <div id="slots" class="slots"></div>
+
+      <h2>Controls</h2>
+      <ul class="help">
+        <li>Keyboard: arrows/WASD = D-pad, Z = A, X = B, Enter = Start, Tab = Select</li>
+        <li>Gamepad: A/Cross = A, B/Circle = B, Back/Share = Select, Start/Options = Start, D-pad + left stick</li>
+        <li>Touch: on-screen buttons when enabled (default on for touch screens)</li>
+        <li>ROMs and save states stay in this browser (IndexedDB); nothing is uploaded.</li>
+      </ul>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

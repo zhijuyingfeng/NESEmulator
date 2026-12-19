@@ -1,0 +1,12 @@
+{
+  "name": "nes-web-test",
+  "private": true,
+  "type": "module",
+  "description": "Playwright smoke test for the NES Emulator web frontend",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}

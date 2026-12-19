@@ -10,3 +10,6 @@ tests/roms/mapper/
 # Packaging outputs
 dist/
 .cache/
+
+# Web test dependencies
+node_modules/

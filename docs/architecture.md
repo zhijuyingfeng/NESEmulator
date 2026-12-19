@@ -328,6 +328,22 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   关联、macOS `CFBundleDocumentTypes`（Finder 打开经 SDL `DropFile` 进入应用）。
 - 限制与验收清单见 [f0-desktop.md](./f0-desktop.md) 与 [f1-desktop.md](./f1-desktop.md)。
 
+## Web 前端（F2，`crates/nes-web` + `web/`）
+
+- 方案：ADR 0002；`wasm32-unknown-unknown` + `wasm-bindgen`（`cdylib`）导出
+  `WebEmulator`，核心不变；DOM/Canvas/WebAudio/IndexedDB/输入/循环在 `web/` 的
+  JavaScript 薄壳中，不使用 Emscripten、SDL3 或 egui。
+- 数据流：`app.js` 的 `requestAnimationFrame` 累加器按区域帧率调用
+  `emulator.run_frame()`；帧缓冲通过 `frame_ptr()` 指向 wasm 内存并复制到
+  `ImageData`（`putImageData`）；`drain_audio()` 的 f32 采样经 `AudioWorklet` 播放；
+  存档按 ROM FNV-1a 哈希 + 槽号存 IndexedDB；设置存 `localStorage`。
+- 输入：键盘（方向键/WASD、Z/X、Enter、Tab/RightShift）、Gamepad API 标准映射 +
+  左摇杆、触屏虚拟按键；`window.__nes` 为测试钩子。
+- 构建/测试：`scripts/build-web.sh`（wasm + wasm-bindgen + 可选 wasm-opt）、
+  `scripts/serve-web.sh`；`web/test/smoke.mjs`（Playwright，Chromium/Firefox/
+  WebKit）；CI 的 `web` job 构建并冒烟，`pages` job 在 main 上部署到 GitHub Pages。
+- 限制见 [f2-web.md](./f2-web.md)。
+
 ## 无头工具
 
 ```bash

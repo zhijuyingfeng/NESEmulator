@@ -4,6 +4,7 @@ members = [
     "crates/nes-core",
     "crates/nes-headless",
     "crates/nes-app",
+    "crates/nes-web",
 ]
 
 [workspace.package]

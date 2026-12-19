@@ -89,8 +89,8 @@ staple dmg。公证失败会以非 0 退出。
 
 CI 中这些值来自仓库 Secrets（`MACOS_SIGN_IDENTITY`、`MACOS_CERTIFICATE`、
 `MACOS_CERTIFICATE_PASSWORD`、`MACOS_NOTARY_APPLE_ID`、`MACOS_NOTARY_TEAM_ID`、
-`MACOS_NOTARY_PASSWORD`）；未配置时构建未签名产物。未签名/未公证的 app 在
-Gatekeeper 下首次打开需要右键“打开”，或由用户执行
+`MACOS_NOTARY_PASSWORD`）；未配置时构建未签名产物。未设置 `MACOS_SIGN_IDENTITY` 时脚本仍会做 ad-hoc 签名（`codesign --sign -`），
+未签名/未公证的 app 在 Gatekeeper 下首次打开需要右键“打开”，或由用户执行
 `xattr -dr com.apple.quarantine "NES Emulator.app"`。
 
 ## CI 工作流
@@ -143,7 +143,8 @@ git tag v0.1.0 && git push origin v0.1.0
   主机交叉编译另一架构，Intel Mac 需在 x86_64 主机上运行
   `TARGET=x86_64-apple-darwin bash scripts/package-macos.sh`；暂无 universal 包。
 - Windows 安装器未签名（SmartScreen 会提示）；只提供 x64 构建；安装器需要 Inno
-  Setup 6。
+  Setup 6。Release 构建使用 GUI 子系统（不弹出控制台窗口）；`--help`/`--version`
+  的输出在 stdout 被重定向时可用，交互式控制台中不可见。
 - Linux deb 的 `Depends` 只有 `libc6`（SDL3 静态链接，X11/Wayland/GL/音频/手柄库
   在运行时按需 dlopen），其余运行库列在 `Recommends`。
 - 不包含自动更新、崩溃报告、代码签名（Linux/Windows）与公证（未配置 Secrets 时）。

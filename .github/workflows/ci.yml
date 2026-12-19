@@ -162,7 +162,7 @@ jobs:
           ./dist/linux/NES-Emulator-*-x86_64.AppImage --appimage-extract-and-run \
             --smoke-frames 30 tests/roms/nestest.nes
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: linux-packages
           path: |
@@ -185,7 +185,7 @@ jobs:
         shell: pwsh
         run: ./scripts/package-windows.ps1 -SkipBuild
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: windows-packages
           path: |
@@ -210,7 +210,7 @@ jobs:
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
         run: bash scripts/package-macos.sh
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: macos-packages
           path: |
@@ -226,7 +226,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           pattern: '*-packages'
           merge-multiple: true

@@ -87,6 +87,10 @@ if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
         --sign "$MACOS_SIGN_IDENTITY" "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP"
     SIGNED=1
+else
+    # Ad-hoc sign so the bundle is internally consistent on Apple Silicon.
+    codesign --force --deep --sign - "$APP"
+    echo "note: ad-hoc signed (no Developer ID identity provided)"
 fi
 
 ZIP="$OUTDIR/NES-Emulator-${VERSION}-macos-${ARCH}.zip"

@@ -499,6 +499,12 @@ impl NesApp {
                 if let Some(audio) = &mut self.audio {
                     audio.clear();
                 }
+                // Continue running from the loaded state and drop the stale
+                // picture; the next frame repaints the screen.
+                self.paused = false;
+                self.texture = None;
+                self.frame_accumulator = 0.0;
+                self.last_tick = Instant::now();
                 self.set_status(&format!("loaded slot {slot}"));
             }
             Err(error) => self.set_status(&format!("load failed: {error}")),

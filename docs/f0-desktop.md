@@ -64,9 +64,16 @@ export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
 export PKG_CONFIG_SYSROOT_DIR="$HOME/.local/sysroot"
 export CMAKE_PREFIX_PATH="$HOME/.local/sysroot/usr"
 # CMake 的 FindALSA 等直接按库名查找；把多架构 lib 目录链接到 sysroot/usr/lib。
-# 只解压 -dev 包时 lib*.so 可能指向不存在的运行库，需要改指到系统的 lib*.so.N。
 for f in "$HOME/.local/sysroot/usr/lib/aarch64-linux-gnu/"*.so; do
   ln -sf "aarch64-linux-gnu/$(basename "$f")" "$HOME/.local/sysroot/usr/lib/$(basename "$f")"
+done
+# 只解压 -dev 包时 lib*.so 可能指向不存在的运行库；改指到系统的 lib*.so.N。
+for f in "$HOME/.local/sysroot/usr/lib/aarch64-linux-gnu/"*.so; do
+  if [ ! -e "$f" ]; then
+    base="$(basename "${f%.so}")"
+    target="$(ls /usr/lib/aarch64-linux-gnu/${base}.so.* 2>/dev/null | head -n 1)"
+    [ -n "$target" ] && ln -sf "$target" "$f"
+  fi
 done
 ```
 
@@ -102,7 +109,7 @@ Pi 4 release 实测（nestest，dummy 视频/音频，120 个 UI 帧）：
 ```text
 smoke: ui_frames=120 emulated_frames=120 rom_loaded=true texture=true
        audio_samples=95778 renderer=Canvas save_slot_bytes=14900
-       events_ms=4 run_ms=970 paint_ms=2050
+       events_ms=4 run_ms=955 paint_ms=2018
 ```
 
 `run_ms` 含核心 120 帧、纹理上传和音频 drain（约 8 ms/帧，其中核心约
@@ -140,12 +147,12 @@ ALSA/PulseAudio 开发包，SDL3 会静默关闭对应后端（只剩 dummy）�
   仅使用 SDL 默认映射 + 应用内固定按键表；不支持摇杆模拟 D-pad/连发/震动。
 - 无触屏虚拟手柄（移动端阶段再加）。
 - 电池备份 PRG RAM（`.sav`）尚未自动持久化；F0 只提供即时存档/读档（v4 状态）。
-- 暂停状态不跨启动保存；加载 ROM/读档总是回到运行状态（避免暂停启动时出现空白
-  首帧）。读档会清除队列中的旧音频。
+- 暂停状态不跨启动保存；加载 ROM/读档总是回到运行状态并清除旧画面（避免暂停时
+  出现空白/旧首帧）。读档会清除队列中的旧音频。
 - 快捷键键位（F1/F5/F9/F11）不可绑定为游戏按键；手柄映射固定为 SDL 默认映射下的
   物理按键表。
-- 设置/存档使用临时文件 + 重命名写入；极端情况下（进程在写临时文件时被杀）可能
-  留下 `.tmp` 文件，不影响原文件。
+- 设置/存档使用临时文件 + 重命名写入；若写临时文件失败或进程在写入时被杀，
+  可能留下 `.tmp` 文件，不影响原文件。
 - 音频队列采用“超过 0.35 秒清空”的简单策略，无动态重采样/音频时钟同步。
 - 帧缓冲读取自核心的 `run_frame` 返回值，存档不包含帧缓冲（与核心 v4 一致）。
 - 只接受 `.nes` 文件，不直接读取压缩包。

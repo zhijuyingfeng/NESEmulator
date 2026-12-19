@@ -20,8 +20,10 @@ pub struct AudioOutput {
 }
 
 impl AudioOutput {
-    /// Open the default playback device. Returns `None` when no audio device
-    /// exists (common on headless systems); the emulator keeps running.
+    /// Open the default playback device. Returns `None` when SDL cannot open a
+    /// playback device (e.g. no audio driver at all); the emulator keeps
+    /// running. SDL's dummy audio driver usually succeeds, so a `Some` result
+    /// does not imply audible output.
     pub fn open(subsystem: &sdl3::AudioSubsystem, sample_rate: u32) -> Option<Self> {
         let spec = AudioSpec {
             freq: Some(sample_rate as i32),

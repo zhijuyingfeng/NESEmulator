@@ -191,7 +191,7 @@ impl GameKey {
     ];
 
     /// Keys reserved for application shortcuts; they cannot be bound to game
-    /// buttons (F1 About, F5 quick save, F9 quick load, F11 fullscreen).
+    /// buttons (F1 About, F5 quick save, F9 quick load).
     pub fn is_reserved_shortcut(self) -> bool {
         matches!(self, Self::F1 | Self::F5 | Self::F9)
     }
@@ -584,6 +584,28 @@ impl AppSettings {
         self.keys
             .keyboard
             .retain(|binding| !binding.key.is_reserved_shortcut());
+        // Fill in buttons left unbound (e.g. after a reserved key was removed)
+        // with their default key when that key is still free.
+        let defaults = default_keyboard();
+        for button in PadButton::ALL {
+            if self
+                .keys
+                .keyboard
+                .iter()
+                .any(|binding| binding.button == button)
+            {
+                continue;
+            }
+            if let Some(binding) = defaults.iter().find(|binding| binding.button == button)
+                && !self
+                    .keys
+                    .keyboard
+                    .iter()
+                    .any(|existing| existing.key == binding.key)
+            {
+                self.keys.keyboard.push(*binding);
+            }
+        }
         if self.keys.keyboard.is_empty() {
             self.keys.keyboard = default_keyboard();
         }
@@ -813,6 +835,29 @@ mod tests {
                 .any(|binding| binding.button == PadButton::B)
         );
         assert!(!GameKey::ALL.contains(&GameKey::F5));
+    }
+
+    #[test]
+    fn button_whose_only_binding_was_a_shortcut_falls_back_to_default() {
+        // Pre-fix settings could bind F5 to Start; after clamp, Start gets its
+        // default key back when that key is free.
+        let mut settings = AppSettings::default();
+        settings
+            .keys
+            .keyboard
+            .retain(|binding| binding.button != PadButton::Start);
+        settings.keys.keyboard.push(KeyBinding {
+            key: GameKey::F5,
+            button: PadButton::Start,
+        });
+        settings.clamp();
+        assert!(
+            settings
+                .keys
+                .keyboard
+                .iter()
+                .any(|binding| binding.button == PadButton::Start && binding.key == GameKey::Enter)
+        );
     }
 
     #[test]

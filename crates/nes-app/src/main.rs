@@ -16,7 +16,8 @@ const USAGE: &str = "\
 Usage: nes-app [ROM.nes] [OPTIONS]
 
 Options:
-  --smoke-frames N   Run N UI frames without pacing, print a summary and exit
+  --smoke-frames N   Run N UI frames (N >= 1) without pacing, print a summary
+                     and exit
                      (use with SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy in CI)
   --help, -h         Show this help
   --version, -V      Print the version
@@ -175,12 +176,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if smoke.is_some() {
+        let texture_ready = app.texture_ready();
         let save_size = app.smoke_save_load(5)?;
         println!(
             "smoke: ui_frames={ui_frames} emulated_frames={} rom_loaded={} texture={} audio_samples={} renderer={:?} save_slot_bytes={save_size} events_ms={:.0} run_ms={:.0} paint_ms={:.0}",
             app.emulated_frames(),
             app.has_rom(),
-            app.texture_ready(),
+            texture_ready,
             app.audio_samples(),
             window.renderer(),
             events_time.as_secs_f64() * 1000.0,

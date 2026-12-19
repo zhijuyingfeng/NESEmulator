@@ -9,9 +9,10 @@
 ## 自动化门禁
 
 - `cargo test --workspace --exclude nes-app`：138 个 core 单元测试 + 6 个无头 CLI 集成测试通过；
-  `cargo test -p nes-app`：16 个前端单元测试通过（CI 中桌面应用在独立的 Linux job 运行，
+  `cargo test -p nes-app`：17 个前端单元测试通过（CI 中桌面应用在独立的 Linux job 运行，
   需要 CMake 与 X11/Wayland/音频/手柄开发包）。
-- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --exclude nes-app --all-targets -- -D warnings`、
+  `cargo clippy -p nes-app --all-targets -- -D warnings` 通过（本地 `--workspace` 也可通过）。
 - `nes-headless --nestest`：`nestest: 8991 instructions matched`。
 - 外部 ROM CI 子集：
   - `ppu-rom-tests`：17 个 NROM PPU 测试 ROM（sprite_hit 01–11、vbl_nmi_timing 1–4、

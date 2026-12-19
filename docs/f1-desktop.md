@@ -169,9 +169,11 @@ git tag v0.1.0 && git push origin v0.1.0
   `vcruntime140.dll` 随 zip/安装器放在 exe 同目录（UCRT 在 Windows 10+ 内置）。
   Release 构建使用 GUI 子系统（不弹出控制台窗口）；`--help`/`--version` 的输出在
   stdout 被重定向时可用，交互式控制台中不可见。
-- Linux deb 的 `Depends` 只有 `libc6 (>= 2.35)`（SDL3 静态链接，X11/Wayland/GL/
-  音频/手柄库在运行时按需 dlopen），其余运行库与 `shared-mime-info`、
-  `desktop-file-utils` 列在 `Recommends`。deb/AppImage 在 Ubuntu 22.04 上构建，
+- Linux deb 的 `Depends` 只有 `libc6`，版本下限由脚本从二进制的最高
+  `GLIBC_*` 符号自动计算（CI 在 Ubuntu 22.04 上构建，因此为 `libc6 (>= 2.35)`；
+  本地在新发行版上构建会自动声明更高的下限）。SDL3 静态链接，X11/Wayland/GL/
+  音频/手柄库在运行时按需 dlopen，其余运行库与 `shared-mime-info`、
+  `desktop-file-utils` 列在 `Recommends`。CI 产物在 Ubuntu 22.04 上冒烟，
   Debian 12（glibc 2.36）及以上可用；更老的发行版需自行构建。
 - 不包含自动更新、崩溃报告、代码签名（Linux/Windows）与公证（未配置 Secrets 时）。
 - macOS 使用 SDL3 创建的原生应用菜单（含 Quit/`Cmd+Q`）；应用内 UI 由 egui 绘制。

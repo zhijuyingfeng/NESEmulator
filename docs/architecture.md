@@ -119,14 +119,18 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   PPU 直到该标志，返回刚完成的 256×240 可见帧。
 - OAM DMA、`$2004` 读写、OAMADDR 自增均已实现；渲染期间 dots 257-320 会把
   OAMADDR 强制归零，精灵求值从当前 OAMADDR 开始。
-- 每个 PPU dot 维护单调 cycle 计数并向 mapper 通知 A12 电平变化：渲染期间由
-  background/sprite pattern fetch 相位和 `$2000` 表选择产生；非渲染期间由 `v`
-  的 bit 12 产生（支持 MMC3 测试 ROM 通过 `$2006/$2007` 手动 clock A12）。
+- 每个 PPU dot 维护单调 cycle 计数并向 mapper 通知 A12 电平变化：有效渲染
+  scanline（visible/pre-render）且渲染开启时，由 background/sprite pattern
+  fetch 相位和 `$2000` 表选择产生；VBlank 或渲染关闭时由 `v` 的 bit 12 产生
+  （支持 MMC3 测试 ROM 通过 `$2006/$2007` 手动 clock A12，且每个 dot 求值）。
 - 渲染性能：调色板输出使用 16×64 RGBA 查表；背景在行首按 tile 缓存到
   `bg_line`（每 8 像素取一次 pattern），精灵在行首展开为 256 项 `sprite_line`；
-  渲染期间 A12 只在 fetch 相位边界（`(dot-1)%8 == 0/4`）求值。逐行缓存由滚动
-  快照派生，不写入存档，读档后按当前行重建；行中 mask/滚动变化回退到逐像素
-  路径。mid-scanline 写入与真实硬件流水线的差异仍属已记录的近似。
+  有效渲染 scanline 且渲染开启时 A12 只在 fetch 相位边界（`(dot-1)%8 == 0/4`，
+  外加 dot 0）求值；VBlank 或渲染关闭时每个 dot 求值。逐行缓存由滚动快照派生，
+  不写入存档，读档后按当前行重建；行中 mask/滚动变化回退到逐像素路径。
+  mid-scanline 的 PPUCTRL pattern-table 选择、mapper mirroring/CHR bank、CHR RAM
+  或 nametable 写入要到下一行才反映到 `bg_line`（旧的逐像素路径会立即看到），
+  属已记录的近似。
 
 ### PPU 已知限制（C2 记录）
 

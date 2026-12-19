@@ -8,7 +8,7 @@
 
 ## 自动化门禁
 
-- `cargo test --workspace`：126 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
+- `cargo test --workspace`：127 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - `nes-headless --nestest`：`nestest: 8991 instructions matched`。
 - 外部 ROM CI 子集：
@@ -25,7 +25,7 @@
 - 确定性测试：相同输入的两个 emulator 在帧哈希、音频和 CPU cycle 上完全一致。
 - 性能/健壮性回归：PPU 逐行缓存与逐像素背景输出一致、VBlank 被抑制时帧边界仍
   完成、`Emulator: Send`、音频缓冲上限、`sample_rate` 归一化/上界、步进越过
-  VBlank 后 `run_frame` 仍运行完整一帧。
+  VBlank 后 `run_frame` 仍运行完整一帧、直接反序列化 `Apu` 后派生字段重建。
 
 ## 性能基线（C5 后优化）
 

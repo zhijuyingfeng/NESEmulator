@@ -424,7 +424,11 @@ mod tests {
         assert_eq!(emulator.cpu().cycles(), 1_039_933);
         assert_eq!(emulator.bus().ppu_position(), (241, 7));
         assert_eq!(audio.len(), 27_890);
-        assert_eq!(audio_hash(&audio), 0x189c_0602_ceda_efe6);
+        // 0.4.0 switched the APU decimator to boxcar averaging, so the audio
+        // samples differ from the old point-sampled core (which hashed to
+        // 0x189c_0602_ceda_efe6); timing, audio length and the frame hash
+        // below are unchanged.
+        assert_eq!(audio_hash(&audio), 0x83fc_895b_ffb3_197c);
         assert_eq!(
             frame_hash(emulator.bus().ppu_frame()),
             0xc519_86f2_9a4e_a325

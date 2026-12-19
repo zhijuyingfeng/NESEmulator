@@ -7,12 +7,104 @@
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 
 use crate::region::Region;
 
 /// Maximum supported output sample rate (used to bound host/config input).
 pub const MAX_SAMPLE_RATE: u32 = 768_000;
+
+/// Nonlinear pulse mixer: `95.88 / (8128 / (pulse1 + pulse2) + 100)` for
+/// pulse sums 0..=30.
+const PULSE_MIX: [f32; 31] = [
+    0.0,
+    0.011652893,
+    0.023025937,
+    0.034129094,
+    0.044971857,
+    0.055563282,
+    0.06591201,
+    0.07602628,
+    0.08591398,
+    0.095582634,
+    0.10503944,
+    0.11429129,
+    0.12334477,
+    0.13220619,
+    0.14088161,
+    0.14937682,
+    0.15769737,
+    0.1658486,
+    0.17383562,
+    0.18166335,
+    0.1893365,
+    0.1968596,
+    0.20423703,
+    0.21147296,
+    0.21857144,
+    0.22553632,
+    0.23237136,
+    0.23908016,
+    0.24566618,
+    0.25213276,
+    0.2584831,
+];
+
+/// TND mixer table: index = triangle | noise << 4 | dmc << 8.
+///
+/// `159.79 / (1 / (triangle/8227 + noise/12241 + dmc/22638) + 100)`, built
+/// once and shared by all APU instances (32 KiB, far cheaper per sample than
+/// four floating-point divisions).
+fn tnd_mix_table() -> &'static [f32; 16 * 16 * 128] {
+    static TABLE: OnceLock<Box<[f32; 16 * 16 * 128]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Box::new([0.0f32; 16 * 16 * 128]);
+        for dmc in 0..128u8 {
+            for noise in 0..16u8 {
+                for triangle in 0..16u8 {
+                    let sum = f64::from(triangle) / 8227.0
+                        + f64::from(noise) / 12241.0
+                        + f64::from(dmc) / 22638.0;
+                    let out = if sum == 0.0 {
+                        0.0
+                    } else {
+                        159.79 / (1.0 / sum + 100.0)
+                    };
+                    table[usize::from(triangle)
+                        | (usize::from(noise) << 4)
+                        | (usize::from(dmc) << 8)] = out as f32;
+                }
+            }
+        }
+        table
+    })
+}
+
+/// Cached pointer to the shared TND table (skipped by serde; the table is
+/// rebuilt once per process by `tnd_mix_table`).
+#[derive(Clone)]
+struct TndTable(&'static [f32; 16 * 16 * 128]);
+
+impl TndTable {
+    fn get() -> Self {
+        Self(tnd_mix_table())
+    }
+}
+
+impl Default for TndTable {
+    fn default() -> Self {
+        Self::get()
+    }
+}
+
+impl fmt::Debug for TndTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TndTable")
+    }
+}
 
 const LENGTH_TABLE: [u8; 32] = [
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22,
@@ -637,6 +729,14 @@ pub struct Apu {
     lp_beta: f32,
     #[serde(skip)]
     max_buffer_samples: usize,
+    /// Boxcar average of the pre-filter mix over the current output sample
+    /// period (transient; not part of the save state).
+    #[serde(skip)]
+    boxcar_sum: f32,
+    #[serde(skip)]
+    boxcar_count: u32,
+    #[serde(skip)]
+    tnd_table: TndTable,
 }
 
 /// Serialized field set of [`Apu`] (without the derived fields).
@@ -682,6 +782,9 @@ impl From<ApuState> for Apu {
             hp_alpha: 0.0,
             lp_beta: 0.0,
             max_buffer_samples: 0,
+            boxcar_sum: 0.0,
+            boxcar_count: 0,
+            tnd_table: TndTable::get(),
         };
         apu.refresh_derived();
         apu
@@ -709,6 +812,9 @@ impl Apu {
             hp_alpha: 0.0,
             lp_beta: 0.0,
             max_buffer_samples: 0,
+            boxcar_sum: 0.0,
+            boxcar_count: 0,
+            tnd_table: TndTable::get(),
         };
         apu.refresh_derived();
         apu
@@ -737,6 +843,8 @@ impl Apu {
         }
         self.sample_rate = sample_rate;
         self.sample_accumulator = 0;
+        self.boxcar_sum = 0.0;
+        self.boxcar_count = 0;
         self.buffer.clear();
         self.refresh_derived();
     }
@@ -873,10 +981,20 @@ impl Apu {
         self.dmc.request_dma();
 
         self.sample_accumulator += u64::from(self.sample_rate);
-        while self.sample_accumulator >= u64::from(self.cpu_clock_hz) {
+        if self.sample_accumulator >= u64::from(self.cpu_clock_hz) {
             self.sample_accumulator -= u64::from(self.cpu_clock_hz);
-            self.emit_sample();
+            // Boxcar-average the mix over the output period before the
+            // filters: a cheap anti-aliasing decimator for the point-sampled
+            // 2A03 outputs.
+            let count = self.boxcar_count.max(1);
+            let average = self.boxcar_sum / count as f32;
+            self.boxcar_sum = 0.0;
+            self.boxcar_count = 0;
+            self.emit_sample(average);
         }
+        let mixed = self.mix_sample();
+        self.boxcar_sum += mixed;
+        self.boxcar_count += 1;
     }
 
     fn write_status(&mut self, value: u8) {
@@ -905,26 +1023,19 @@ impl Apu {
         }
     }
 
+    /// Instantaneous (pre-filter, pre-decimation) mixer output.
     #[inline]
-    fn emit_sample(&mut self) {
+    fn mix_sample(&self) -> f32 {
         let pulse_sum = u16::from(self.pulse1.output()) + u16::from(self.pulse2.output());
-        let pulse_out = if pulse_sum == 0 {
-            0.0
-        } else {
-            95.88 / (8128.0 / f64::from(pulse_sum) + 100.0)
-        };
+        let pulse_out = PULSE_MIX[usize::from(pulse_sum)];
+        let tnd_index = usize::from(self.triangle.output())
+            | (usize::from(self.noise.output()) << 4)
+            | (usize::from(self.dmc.output_level) << 8);
+        pulse_out + self.tnd_table.0[tnd_index]
+    }
 
-        let triangle = f64::from(self.triangle.output());
-        let noise = f64::from(self.noise.output());
-        let dmc = f64::from(self.dmc.output_level);
-        let tnd_sum = triangle / 8227.0 + noise / 12241.0 + dmc / 22638.0;
-        let tnd_out = if tnd_sum == 0.0 {
-            0.0
-        } else {
-            159.79 / (1.0 / tnd_sum + 100.0)
-        };
-        let mixed = (pulse_out + tnd_out) as f32;
-
+    #[inline]
+    fn emit_sample(&mut self, mixed: f32) {
         // Simple analog-style high-pass (~90 Hz) and low-pass (~14 kHz)
         // filters; coefficients are precomputed in `refresh_derived`.
         let high_passed = mixed - self.hp_prev_input + self.hp_alpha * self.hp_prev_output;
@@ -1059,6 +1170,9 @@ impl From<crate::state::legacy_v3::Apu> for Apu {
             hp_alpha: 0.0,
             lp_beta: 0.0,
             max_buffer_samples: 0,
+            boxcar_sum: 0.0,
+            boxcar_count: 0,
+            tnd_table: TndTable::get(),
         };
         apu.refresh_derived();
         apu

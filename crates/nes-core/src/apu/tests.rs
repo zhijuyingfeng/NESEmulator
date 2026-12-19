@@ -377,3 +377,30 @@ fn pulse_trigger_resets_duty_phase_and_dmc_uses_delta_counter() {
     apu.dmc.clock_output();
     assert_eq!(apu.dmc.output_level, 1);
 }
+
+#[test]
+fn pulse_and_noise_timer_intervals_match_their_tables() {
+    let mut apu = test_apu();
+    apu.pulse1.timer = 0;
+    apu.pulse1.timer_period = 10;
+    for _ in 0..11 {
+        apu.pulse1.clock_timer();
+    }
+    assert_eq!(apu.pulse1.duty_step, 1);
+
+    apu.noise.timer = 0;
+    apu.noise.timer_period = 4;
+    for _ in 0..5 {
+        apu.noise.clock_timer();
+    }
+    assert_eq!(apu.noise.lfsr, 0x2000);
+
+    apu.dmc.timer = 0;
+    apu.dmc.timer_period = 4;
+    apu.dmc.bits_remaining = 0;
+    apu.dmc.sample_buffer = Some(0xFF);
+    for _ in 0..5 {
+        apu.dmc.clock_timer();
+    }
+    assert_eq!(apu.dmc.bits_remaining, 6); // two bits after 5 CPU cycles
+}

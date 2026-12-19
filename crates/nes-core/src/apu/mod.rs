@@ -131,8 +131,7 @@ impl Pulse {
         if self.timer > 0 {
             self.timer -= 1;
         } else {
-            // Noise table entries are already full CPU-cycle periods.
-            self.timer = self.timer_period.saturating_sub(1);
+            self.timer = self.timer_period;
             self.duty_step = (self.duty_step + 1) & 0x07;
         }
     }
@@ -335,7 +334,8 @@ impl Noise {
         if self.timer > 0 {
             self.timer -= 1;
         } else {
-            self.timer = self.timer_period;
+            // Noise table entries are already full CPU-cycle periods.
+            self.timer = self.timer_period.saturating_sub(1);
             let tap = if self.mode {
                 (self.lfsr & 1) ^ ((self.lfsr >> 6) & 1)
             } else {

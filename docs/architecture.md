@@ -151,8 +151,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - DMC DMA 只在指令边界服务，未实现指令中途抢占、精确 halt/alignment 周期与
   DMC/OAM DMA 竞争；DMC 输出已实现 7-bit delta counter（±2、越界保持），DMA
   load/reload 时序仍为近似。
-- 三角/噪声/DMC 的 timer 采用“重载 period 值”的简单计数，未做逐周期 jitter
-  修正；DMC 与非线性和混音表为常用公式实现。
+- 三角 timer 重载 period 值（P+1 CPU cycle 步进）；噪声/DMC 表值即完整 CPU 周期，
+  重载 period-1；均未做逐周期 jitter 修正；DMC 与非线性和混音表为常用公式实现。
 
 ## 卡带与 Mapper 边界
 

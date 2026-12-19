@@ -814,7 +814,12 @@ impl Apu {
         self.cpu_clock_hz > 0
             && self.sample_rate > 0
             && self.sample_accumulator < u64::from(self.cpu_clock_hz)
-            && self.frame_counter.cycles < 37_282
+            && self.frame_counter.cycles
+                < if self.frame_counter.mode5 {
+                    37_282
+                } else {
+                    29_830
+                }
             && self.pulse1.duty_step <= 7
             && self.pulse2.duty_step <= 7
             && self.triangle.step <= 31

@@ -181,21 +181,15 @@ impl Ppu {
         }
     }
 
-    /// Rebuild the derived per-line caches after loading a state mid-line.
-    pub(crate) fn refresh_line_cache(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+    /// Discard the derived per-line caches after loading a state.
+    ///
+    /// The caches are not serialized. Falling back to per-pixel rendering for
+    /// the remainder of the current line is always correct (it is the
+    /// reference path and sees mid-line PPUCTRL/mapper/CHR changes), and the
+    /// next line rebuilds both caches at dot 0.
+    pub(crate) fn refresh_line_cache(&mut self) {
         self.bg_line_valid = false;
         self.sprite_line_valid = false;
-        if self.scanline >= 240 || !(1..=256).contains(&self.dot) {
-            return;
-        }
-        if self.mask & 0x08 != 0 {
-            self.build_background_line(mapper, cart);
-            self.bg_line_valid = true;
-        }
-        if self.mask & 0x10 != 0 {
-            self.build_sprite_line();
-            self.sprite_line_valid = true;
-        }
     }
 
     /// Render one visible pixel for the current dot.

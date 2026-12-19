@@ -138,7 +138,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   `bg_line`（每 8 像素取一次 pattern），精灵在行首展开为 256 项 `sprite_line`；
   有效渲染 scanline 且渲染开启时 A12 只在 fetch 相位边界（`(dot-1)%8 == 0/4`，
   外加 dot 0）求值；VBlank 或渲染关闭时每个 dot 求值。逐行缓存由滚动快照派生，
-  不写入存档，读档后按当前行重建；行中 mask/滚动变化回退到逐像素路径。
+  不写入存档；读档后当前行剩余部分回退到逐像素路径，下一行在 dot 0 重建缓存。
+  行中 mask/滚动变化回退到逐像素路径。
   mid-scanline 的 PPUCTRL pattern-table 选择、mapper mirroring/CHR bank、CHR RAM
   或 nametable 写入要到下一行才反映到 `bg_line`（旧的逐像素路径会立即看到），
   属已记录的近似。
@@ -255,17 +256,20 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   `Mapper::load_state(version, bytes)` 拒绝不支持的版本；当前各 mapper 版本为 1，
   布局变化时递增并在 `load_state` 中迁移。`Ppu::cycle` 与 MMC3 的绝对 PPU-cycle
   时间戳一起存档，保证 A12/IRQ 在恢复后时序一致。
-- 版本迁移：v4 是当前格式；v3（core v0.1，`132ea14` 及之前）使用冻结在
+- 版本迁移：v4 是当前格式；v3（由 `6c6d46d` 引入、沿用至 `14a9e9e`）使用冻结在
   `state::legacy_v3` 的独立结构体定义解码后迁移，仓库内附有由旧版核心实际生成
   的 `state_v3.rle` fixture，验证迁移后的帧/音频哈希与旧版继续运行一致。v1/v2
-  是未发布开发格式，返回 `UnsupportedVersion`。
+  是未发布开发格式，返回 `UnsupportedVersion`。v3 状态中 `sample_rate` 超过
+  当前上限 `768000` 的病理输入会被拒绝（旧版无上限）。
 - 校验与恢复：magic/载荷错误分别返回 `InvalidFormat`/`Corrupt`；加载前检查
   RAM/PRG RAM/CHR 长度、mapper kind、cartridge 指纹、PPU/APU 状态有效性、
   Region/采样率/PPU 几何一致性，并在新的 mapper 实例上验证 mapper 状态后才替换
   live state（失败时原状态不变）。`load_state` 恢复保存的 region/sample rate。
 - `save_state_into(&mut Vec<u8>)` 复用调用方缓冲区；`save_state()` 是它的便捷
-  包装。确定性：`save → load → 运行 N 帧` 与直接继续 N 帧的最终帧哈希、全部音频
-  采样和 CPU cycle 相同；随机字节模糊测试不 panic。
+  包装。确定性：在帧边界（VBlank）保存时，`save → load → 运行 N 帧` 与直接继续
+  N 帧的最终帧哈希、全部音频采样和 CPU cycle 相同。帧中途保存时 framebuffer 不
+  在存档内，恢复后的第一帧只有当前行之后的像素被绘制（其余为空白）；从第二帧起
+  完全一致。随机字节与合法存档变异模糊测试不 panic。
 - 实测（Pi 4，nestest/NROM 16 KiB PRG + 8 KiB CHR RAM）：v3 为 300,505 字节、
   保存 1.85 ms、读取 1.06 ms；v4 为 46,588 字节（-84%）、保存 0.117 ms、
   读取 0.112 ms。CHR ROM 游戏不存 CHR，体积更小。

@@ -55,7 +55,8 @@ impl std::error::Error for RomError {}
 pub enum StateError {
     /// The state buffer could not be parsed.
     InvalidFormat,
-    /// The state was written by an incompatible format version.
+    /// The state, a chunk, or a mapper state was written by an unsupported
+    /// version.
     UnsupportedVersion(u32),
     /// The state data is internally inconsistent or truncated.
     Corrupt,

@@ -173,6 +173,8 @@ impl Ppu {
             && self.scanline < self.scanlines_per_frame
             && self.dot <= 340
             && self.sprite_count <= self.sprites.len()
+            && self.fine_x <= 7
+            && self.line_fine_x <= 7
     }
 
     pub(crate) fn timing_matches(&self, region: Region) -> bool {

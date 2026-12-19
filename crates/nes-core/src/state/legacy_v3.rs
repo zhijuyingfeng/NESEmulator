@@ -1,7 +1,7 @@
 //! Frozen version 3 save-state layout.
 //!
-//! This mirrors the serialized layout emitted by core v0.1 (commit `132ea14`
-//! and the pre-release commits before it). The structs are intentionally
+//! This mirrors the serialized layout of state version 3 (introduced by
+//! `6c6d46d` and current through `14a9e9e`). The structs are intentionally
 //! independent copies of the live core types and must NOT be changed: new
 //! core fields go into the current format, and old states are migrated from
 //! these definitions. Field order and types are part of the on-disk contract.

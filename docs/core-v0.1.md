@@ -16,12 +16,13 @@
     sprite_overflow 1/5）通过，3 个帧哈希一致；
   - `mapper-rom-tests`：8 个 MMC1/CNROM/MMC3 测试 ROM 通过（含 `$6001/$6002` 签名
     检查，避免 `$6000` 默认值假通过）。
-- 存档测试：完整 `save → load → 继续运行` 的帧哈希、音频采样和 CPU cycle 与直接
-  继续运行一致；mapper、PPU、APU、控制器、PRG RAM、CHR RAM 和配置都被恢复。
+- 存档测试：在帧边界保存时，`save → load → 继续运行` 的帧哈希、音频采样和 CPU
+  cycle 与直接继续运行一致；mapper、PPU、APU、控制器、PRG RAM、CHR RAM 和配置
+  都被恢复。帧中途保存时第一帧只有剩余行被绘制（framebuffer 不入档，已记录）。
 - 存档版本测试：v3→v4 迁移用旧版核心实际生成的 fixture 验证（帧/音频哈希与旧版
   继续运行一致）；v1/v2 返回 `UnsupportedVersion`；未知块跳过，缺失/重复/截断块、
   错误 mapper kind/版本、错误 PRG ROM/指纹均返回错误且不修改当前机器；随机字节
-  模糊测试不 panic。
+  与合法存档变异模糊测试不 panic。
 - 区域测试：NTSC/PAL/Dendy 时钟常量、PPU/CPU dot 比例、scanline 数和 odd-frame
   skip 数据；PAL 分数 dot 调度与更长帧通过单元测试。
 - 确定性测试：相同输入的两个 emulator 在帧哈希、音频和 CPU cycle 上完全一致。
@@ -115,10 +116,11 @@
   复用调用方缓冲区。
 - mapper 状态按 mapper 版本化（`state_version()` + `load_state(version, bytes)`）；
   PPU 的绝对 cycle 与 MMC3 的 A12/IRQ 时间戳一起存储，恢复后时序一致。
-- v3（core v0.1，`132ea14` 及之前）迁移：使用冻结的 `state::legacy_v3` 独立结构体
-  解码；仓库 fixture `crates/nes-core/tests/fixtures/state_v3.rle` 由旧版核心实际
-  生成，迁移后继续运行 30 帧的帧哈希/音频哈希/CPU cycle 与旧版记录一致。
-  v1/v2 是未发布开发格式，返回 `UnsupportedVersion`。
+- v3（由 `6c6d46d` 引入、沿用至 `14a9e9e`）迁移：使用冻结的
+  `state::legacy_v3` 独立结构体解码；仓库 fixture
+  `crates/nes-core/tests/fixtures/state_v3.rle` 由旧版核心实际生成，迁移后继续
+  运行 30 帧的帧哈希/音频哈希/CPU cycle 与旧版记录一致。v1/v2 是未发布开发格式，
+  返回 `UnsupportedVersion`；v3 状态中超过 `768000` 的 `sample_rate` 会被拒绝。
 - 校验：RAM/PRG RAM/CHR 长度、mapper kind、cartridge 指纹、PPU/APU 状态有效性、
   Region/采样率/PPU 几何；mapper 状态先在新建 mapper 上验证成功后才替换 live
   state。

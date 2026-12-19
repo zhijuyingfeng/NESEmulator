@@ -107,6 +107,10 @@ pub(crate) struct MapperState {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// Mapper state version used by format-3 states. All five mapper layouts were
+/// unchanged between the introduction of v3 (`6c6d46d`) and v4 (`8c3c464`).
+const LEGACY_V3_MAPPER_STATE_VERSION: u8 = 1;
+
 /// Bus fields other than PPU, APU, mapper state and cartridge memories.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct BusCoreState {
@@ -454,15 +458,7 @@ impl Bus {
         self.ppu_rate_den = state.ppu_rate_den;
         self.ppu_dot_accumulator = state.ppu_dot_accumulator;
         self.mapper = mapper;
-        {
-            let Bus {
-                ppu,
-                mapper,
-                cartridge,
-                ..
-            } = self;
-            ppu.refresh_line_cache(mapper.as_mut(), cartridge);
-        }
+        self.ppu.refresh_line_cache();
         Ok(())
     }
 }
@@ -488,7 +484,7 @@ impl From<crate::state::legacy_v3::BusState> for BusState {
             oam_dma: value.oam_dma,
             mapper_state: MapperState {
                 kind: value.mapper,
-                version: 1,
+                version: LEGACY_V3_MAPPER_STATE_VERSION,
                 bytes: value.mapper_state,
             },
             prg_ram: value.prg_ram,

@@ -58,8 +58,8 @@ pub trait Mapper: fmt::Debug + Send {
 
     /// Serialize mapper-owned state (without the cartridge memories).
     ///
-    /// The layout is versioned by [`Mapper::STATE_VERSION`]; bump it whenever
-    /// the byte layout changes and migrate in [`Mapper::load_state`].
+    /// The layout is versioned by [`Mapper::state_version`]; bump the version
+    /// whenever the byte layout changes and migrate in [`Mapper::load_state`].
     fn save_state(&self) -> Vec<u8> {
         Vec::new()
     }

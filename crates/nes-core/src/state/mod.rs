@@ -591,5 +591,124 @@ mod tests {
         assert_eq!(loaded.config().sample_rate, 44_100);
         assert_eq!(loaded.bus().ppu_position(), emulator.bus().ppu_position());
         assert_eq!(loaded.cpu().cycles(), emulator.cpu().cycles());
+        loaded.bus_mut().cpu_write(CpuAddr::new(0x4016), 1);
+        loaded.bus_mut().cpu_write(CpuAddr::new(0x4016), 0);
+        let buttons: Vec<u8> = (0..8)
+            .map(|_| loaded.bus_mut().cpu_read(CpuAddr::new(0x4016)) & 1)
+            .collect();
+        assert_eq!(buttons[0], 1); // A
+        assert_eq!(buttons[1], 1); // B
+        assert_eq!(buttons[2], 0);
+    }
+
+    fn mmc1_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 16];
+        rom[..4].copy_from_slice(b"NES\x1A");
+        rom[4] = 4; // 4 x 16 KiB PRG banks
+        rom[6] = 0x10; // mapper 1
+        let mut prg = vec![0u8; 4 * 0x4000];
+        for (bank, chunk) in prg.chunks_mut(0x4000).enumerate() {
+            chunk.fill(bank as u8);
+        }
+        let last = 3 * 0x4000;
+        prg[last..last + 3].copy_from_slice(&[0x4C, 0x00, 0xC0]);
+        prg[last + 0x3FFC] = 0x00;
+        prg[last + 0x3FFD] = 0xC0;
+        rom.extend_from_slice(&prg);
+        rom
+    }
+
+    #[test]
+    fn more_chunk_rejection_cases() {
+        let mut emulator = Emulator::new(&fixture_rom(), EmulatorConfig::default()).unwrap();
+        let state = emulator.save_state();
+        let all = chunks(&state);
+
+        // Duplicate mapper chunk.
+        let mapper = all.iter().find(|c| c.0 == CHUNK_MAPPER).unwrap();
+        let mapper_payload = state[mapper.2..mapper.2 + mapper.3].to_vec();
+        let mut duplicate_mapper = state.clone();
+        append_chunk(
+            &mut duplicate_mapper,
+            CHUNK_MAPPER,
+            mapper.1,
+            &mapper_payload,
+        );
+        assert_eq!(
+            emulator.load_state(&duplicate_mapper),
+            Err(StateError::Corrupt)
+        );
+
+        // Every required chunk missing in turn.
+        for missing_id in [CHUNK_CONFIG, CHUNK_CPU, CHUNK_BUS, CHUNK_PPU, CHUNK_APU] {
+            let chunk = all.iter().find(|c| c.0 == missing_id).unwrap();
+            let mut missing = state.clone();
+            missing.drain(chunk.2 - 6..chunk.2 + chunk.3);
+            assert_eq!(
+                emulator.load_state(&missing),
+                Err(StateError::Corrupt),
+                "missing chunk {missing_id} was accepted"
+            );
+        }
+
+        // Unsupported version on a non-mapper chunk.
+        let mut bad_chunk_version = state.clone();
+        let cpu_chunk = all.iter().find(|c| c.0 == CHUNK_CPU).unwrap();
+        bad_chunk_version[cpu_chunk.2 - 5] = 2;
+        assert_eq!(
+            emulator.load_state(&bad_chunk_version),
+            Err(StateError::UnsupportedVersion(2))
+        );
+    }
+
+    #[test]
+    fn corrupt_mapper_payload_with_correct_kind_leaves_machine_unchanged() {
+        let mut emulator = Emulator::new(&mmc1_rom(), EmulatorConfig::default()).unwrap();
+        for _ in 0..3 {
+            emulator.run_frame();
+        }
+        let before = emulator.save_state();
+        let mapper_chunk = chunks(&before)
+            .into_iter()
+            .find(|c| c.0 == CHUNK_MAPPER)
+            .unwrap();
+        // Shrink the MMC1 payload from 6 to 5 bytes (kind stays mapper 1).
+        let mut corrupt = before.clone();
+        corrupt[mapper_chunk.2 - 4..mapper_chunk.2 - 2].copy_from_slice(&7u16.to_le_bytes()); // 2 (kind) + 5 (bytes)
+        let payload_start = mapper_chunk.2;
+        // Remove the last payload byte and fix up the length field.
+        corrupt.remove(payload_start + 7);
+        let expected = corrupt.len();
+        assert_eq!(corrupt.len(), before.len() - 1);
+        assert_eq!(expected, before.len() - 1);
+        assert_eq!(
+            emulator.load_state(&corrupt),
+            Err(StateError::InvalidFormat)
+        );
+        let mut after = Vec::new();
+        emulator.save_state_into(&mut after);
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn mutating_a_valid_v4_state_never_panics() {
+        let mut emulator = Emulator::new(&fixture_rom(), EmulatorConfig::default()).unwrap();
+        emulator.run_frame();
+        let valid = emulator.save_state();
+        let mut rng = 0x9e37_79b9u32;
+        for _ in 0..400 {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let mut bytes = valid.clone();
+            let flips = 1 + (rng as usize % 4);
+            for _ in 0..flips {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let index = (rng as usize) % bytes.len();
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                bytes[index] ^= 1 << ((rng >> 16) & 7);
+            }
+            let _ = emulator.load_state(&bytes);
+        }
+        emulator.load_state(&valid).unwrap();
+        assert!(!emulator.run_frame().pixels().is_empty());
     }
 }

@@ -717,6 +717,7 @@ impl Apu {
     pub(crate) fn is_valid_state(&self) -> bool {
         self.cpu_clock_hz > 0
             && self.sample_rate > 0
+            && self.sample_accumulator < u64::from(self.cpu_clock_hz)
             && self.pulse1.duty_step <= 7
             && self.pulse2.duty_step <= 7
             && self.triangle.step <= 31

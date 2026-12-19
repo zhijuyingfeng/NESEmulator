@@ -3,10 +3,11 @@
 //! The public API is `Emulator::save_state` / `Emulator::load_state`. The byte
 //! stream starts with a magic/version envelope, followed by a postcard payload
 //! containing the complete CPU, bus, PPU, APU, mapper, controller and memory
-//! state. Version 2 is the current format. Version 1 is a reserved
+//! state. Version 3 is the current format. Version 1 is a reserved
 //! compatibility layout (machine state without configuration) that is
 //! migrated by filling the destination emulator's configuration; no C0-C4
-//! release emitted this envelope.
+//! release emitted this envelope. Version 2 was an unreleased C5 pre-release
+//! layout and is rejected with `UnsupportedVersion`.
 
 use crate::bus::BusState;
 use crate::cpu::Cpu;
@@ -17,10 +18,10 @@ use serde::{Deserialize, Serialize};
 const MAGIC: [u8; 4] = *b"NSSV";
 
 /// Current save-state payload version.
-pub(crate) const STATE_VERSION: u32 = 2;
+pub(crate) const STATE_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct SaveStateV2 {
+pub(crate) struct SaveStateV3 {
     pub(crate) config: EmulatorConfig,
     pub(crate) cpu: Cpu,
     pub(crate) bus: BusState,
@@ -36,7 +37,7 @@ pub(crate) struct SaveStateV1 {
 }
 
 /// Serialize a complete machine state with the version envelope.
-pub(crate) fn encode(state: &SaveStateV2) -> Vec<u8> {
+pub(crate) fn encode(state: &SaveStateV3) -> Vec<u8> {
     let payload = postcard::to_allocvec(state).expect("save-state serialization");
     let mut bytes = Vec::with_capacity(8 + payload.len());
     bytes.extend_from_slice(&MAGIC);
@@ -49,7 +50,7 @@ pub(crate) fn encode(state: &SaveStateV2) -> Vec<u8> {
 pub(crate) fn decode(
     bytes: &[u8],
     current_config: EmulatorConfig,
-) -> Result<SaveStateV2, StateError> {
+) -> Result<SaveStateV3, StateError> {
     if bytes.len() < 8 {
         return Err(StateError::InvalidFormat);
     }
@@ -60,7 +61,7 @@ pub(crate) fn decode(
     let payload = &bytes[8..];
     match version {
         STATE_VERSION => {
-            let (state, rest): (SaveStateV2, _) =
+            let (state, rest): (SaveStateV3, _) =
                 postcard::take_from_bytes(payload).map_err(|_| StateError::Corrupt)?;
             if !rest.is_empty() {
                 return Err(StateError::Corrupt);
@@ -73,7 +74,7 @@ pub(crate) fn decode(
             if !rest.is_empty() {
                 return Err(StateError::Corrupt);
             }
-            Ok(SaveStateV2 {
+            Ok(SaveStateV3 {
                 config: current_config,
                 cpu: legacy.cpu,
                 bus: legacy.bus,

@@ -39,7 +39,10 @@ pub struct Emulator {
 
 impl Emulator {
     /// Parse the iNES/NES 2.0 image, build the mapper, and return an emulator.
-    pub fn new(rom: &[u8], config: EmulatorConfig) -> Result<Self, RomError> {
+    pub fn new(rom: &[u8], mut config: EmulatorConfig) -> Result<Self, RomError> {
+        // A zero sample rate is normalized to the smallest meaningful rate so
+        // the saved configuration always matches the APU's configured rate.
+        config.sample_rate = config.sample_rate.max(1);
         let cartridge = Cartridge::parse(rom)?;
         let mut bus = Bus::new(cartridge)?;
         bus.configure_audio(config.region, config.sample_rate);
@@ -93,7 +96,7 @@ impl Emulator {
 
     /// Serialize the full machine state.
     pub fn save_state(&self) -> Vec<u8> {
-        crate::state::encode(&crate::state::SaveStateV2 {
+        crate::state::encode(&crate::state::SaveStateV3 {
             config: self.config,
             cpu: self.cpu.clone(),
             bus: self.bus.save_state(),
@@ -373,6 +376,12 @@ mod tests {
             emulator.load_state(&bad_version),
             Err(StateError::UnsupportedVersion(999))
         );
+        let mut unreleased_v2 = state.clone();
+        unreleased_v2[4..8].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            emulator.load_state(&unreleased_v2),
+            Err(StateError::UnsupportedVersion(2))
+        );
         let mut other_rom = nrom_rom(0);
         other_rom[16] = 0xEA;
         let mut other = Emulator::new(&other_rom, EmulatorConfig::default()).unwrap();
@@ -461,6 +470,20 @@ mod tests {
             frame_hash(pal.bus().ppu_frame())
         );
         assert_eq!(ntsc.cpu().cycles(), pal.cpu().cycles());
+    }
+
+    #[test]
+    fn zero_sample_rate_is_normalized_and_roundtrips() {
+        let config = EmulatorConfig {
+            region: Region::Ntsc,
+            sample_rate: 0,
+        };
+        let emulator = Emulator::new(&nrom_rom(0), config).unwrap();
+        assert_eq!(emulator.config().sample_rate, 1);
+        let state = emulator.save_state();
+        let mut loaded = Emulator::new(&nrom_rom(0), config).unwrap();
+        loaded.load_state(&state).unwrap();
+        assert_eq!(loaded.config().sample_rate, 1);
     }
 
     #[test]

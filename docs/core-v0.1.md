@@ -8,7 +8,7 @@
 
 ## 自动化门禁
 
-- `cargo test --workspace`：120 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
+- `cargo test --workspace`：121 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - `nes-headless --nestest`：`nestest: 8991 instructions matched`。
 - 外部 ROM CI 子集：
@@ -18,7 +18,7 @@
     检查，避免 `$6000` 默认值假通过）。
 - 存档测试：完整 `save → load → 继续运行` 的帧哈希、音频采样和 CPU cycle 与直接
   继续运行一致；mapper、PPU、APU、控制器、PRG RAM、CHR 内存和配置都被恢复。
-- 存档版本测试：v1（无配置）→ v2 迁移通过；错误 magic、未知版本、截断 payload、
+- 存档版本测试：v1（无配置）→ v3 迁移通过；错误 magic、未知版本、截断 payload、
   不同 PRG ROM/指纹均返回错误；随机字节模糊测试不 panic。
 - 区域测试：NTSC/PAL/Dendy 时钟常量、PPU/CPU dot 比例、scanline 数和 odd-frame
   skip 数据；PAL 分数 dot 调度与更长帧通过单元测试。
@@ -77,7 +77,7 @@
 
 ## 存档格式与迁移
 
-- magic `NSSV` + little-endian version；当前 version 2；payload 为 postcard 编码。
+- magic `NSSV` + little-endian version；当前 version 3；payload 为 postcard 编码。
   payload 含 `EmulatorConfig`、CPU、BusState（RAM、手柄、open bus、PPU、APU、
   mapper 状态、PRG RAM、CHR 内存、PPU/CPU 时钟比例与累加器、mapper 编号和 PRG ROM
   指纹，身份指纹覆盖 header 中影响运行时行为的 mirroring/four-screen/CHR RAM/

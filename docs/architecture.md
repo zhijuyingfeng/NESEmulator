@@ -32,7 +32,7 @@ nes-core（纯 Rust，无平台依赖）
 | `cpu` | 2A03：256 个 opcode、寄存器/标志、周期计数、BRK/NMI/IRQ/Reset | 完成（nestest 8,991/8,991） |
 | `ppu` | PPU 2C02：寄存器、Loopy 滚动、nametable/调色板、背景/精灵、VBlank/NMI、sprite 0、OAM DMA、A12、区域几何 | 完成（已知边界见“PPU 已知限制”） |
 | `apu` | APU 2A03：双脉冲、三角、噪声、DMC、length/envelope/sweep、frame counter、混音、采样 | 完成（已知边界见“APU 已知限制”） |
-| `state` | 版本化存档信封、完整机器状态、v1→v2 迁移 | 完成 |
+| `state` | 版本化存档信封、完整机器状态、v1→v3 迁移 | 完成 |
 
 ## 公开 API（C5 / core v0.1）
 
@@ -53,6 +53,7 @@ impl Emulator {
 
 此外提供只读的 `config()` / `cartridge()` / `cpu()` / `bus()`，以及调试/测试用的
 `cpu_mut()` / `bus_mut()`；前端和日志工具不直接依赖内部字段。
+`Emulator::new` 会把 `sample_rate == 0` 归一化为 1，使保存的配置与 APU 状态一致。
 
 ## CPU 地址空间（C5）
 
@@ -217,7 +218,7 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 
 ## 存档与读档（C5）
 
-- 字节流格式：4 字节 magic `NSSV`、4 字节 little-endian version（当前 `2`）、
+- 字节流格式：4 字节 magic `NSSV`、4 字节 little-endian version（当前 `3`）、
   postcard 编码的 payload。payload 包含 `EmulatorConfig`、完整 `Cpu` 和
   `BusState`：2 KiB RAM、手柄、open bus、PPU（含 framebuffer、OAM、VRAM、调色板、
   scroll、A12/IRQ 相位与 PPU cycle）、APU（含所有通道、frame counter、DMC DMA 状态、
@@ -227,10 +228,11 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - `Mapper::save_state/load_state` 提供每个 mapper 的寄存器/IRQ/shift 状态。
   `Ppu::cycle` 与 mapper 内的绝对 PPU-cycle 时间戳一起存档，保证 MMC3 A12/IRQ
   在恢复后时序一致。
-- 版本迁移：version 2 是当前格式；version 1 是保留的兼容布局（只含机器状态、
+- 版本迁移：version 3 是当前格式；version 1 是保留的兼容布局（只含机器状态、
   不含配置；C0–C4 从未发出该格式）。迁移时使用目标 emulator 当前配置，并校验
-  BusState 中的 Region/采样率/PPU 几何与目标配置一致，不一致时拒绝。未知版本
-  返回 `StateError::UnsupportedVersion`。
+  BusState 中的 Region/采样率/PPU 几何与目标配置一致，不一致时拒绝。version 2
+  是未发布的 C5 预发布布局，现明确返回 `UnsupportedVersion(2)`；其他未知版本
+  同样返回 `UnsupportedVersion`。
 - 校验与恢复：magic/payload 错误分别返回 `InvalidFormat`/`Corrupt`；加载前检查
   PRG 长度、CHR 长度、mapper 编号、cartridge 身份指纹、PPU/APU 状态有效性、
   Region/采样率与 PPU 几何一致性，并在新的 mapper 实例上验证 mapper 状态后才
@@ -276,7 +278,7 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
   背景 palette hack、OAMADDR 归零、滚动/裁剪、奇数帧跳帧、OAM DMA、NMI 运行帧、
   合成背景帧哈希、APU 通道/IRQ/混音/采样/WAV、NROM/MMC1/UxROM/CNROM/MMC3 banking
   与镜像、A12/IRQ、PRG RAM/trainer、mapper 状态往返、区域时序/分数 dot 调度、
-  完整存档/读档、帧/音频哈希确定性、v1→v2 迁移、存档模糊测试与 API 行为。
+  完整存档/读档、帧/音频哈希确定性、v1→v3 迁移、存档模糊测试与 API 行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
   二进制，校验 PPM 输出、nestest 匹配/不匹配与错误路径）。
 - CI 在 `.github/workflows/ci.yml`：

@@ -154,6 +154,13 @@ ALSA/PulseAudio 开发包，SDL3 会静默关闭对应后端（只剩 dummy）�
   自定义映射，仅使用 SDL 默认映射 + 应用内固定按键表；原始 joystick 回退按
   设备名（Xbox/其他）推断 Back/Start 索引；不支持连发与震动。
 - 无触屏虚拟手柄（移动端阶段再加）。
+- Nintendo Switch 2 手柄（Switch 2 Pro Controller、Joy-Con 2、Switch 2 GameCube
+  手柄）暂不支持：它们使用 Nintendo 专有 BLE 协议，macOS 不会把它们暴露为标准
+  HID/GameController；SDL 3.4.22 的 Switch 2 驱动只支持 USB 且需要 libusb（蓝牙
+  路径明确返回 “not supported over Bluetooth”），而 macOS 打包构建未启用 libusb。
+  Switch 1 Pro Controller/Joy-Con 1、Xbox、DualShock/DualSense 等标准 HID 手柄
+  可正常使用两个。若第三方提供标准 HID/XInput 模式，或通过桥接工具把 Switch 2
+  手柄映射成标准手柄，则可能可用。
 - 电池备份 PRG RAM（`.sav`）尚未自动持久化；F0 只提供即时存档/读档（v4 状态）。
 - 暂停状态不跨启动保存；加载 ROM/读档总是回到运行状态并清除旧画面（避免暂停时
   出现空白/旧首帧）。读档会清除队列中的旧音频。

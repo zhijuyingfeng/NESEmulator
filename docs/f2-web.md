@@ -130,4 +130,6 @@ Firefox 约 11.7 ms/帧（nestest，headless；均为 release+wasm-opt），约 
 - 帧缓冲复制方式为 Canvas 2D `putImageData`，未使用 WebGL；CRT/扫描线滤镜未实现。
 - 全屏使用 `.stage`（含触屏控件）；iOS Safari 不支持元素全屏，此时按钮无效。
 - 键位固定，Tab 保留给焦点导航（Select 在 Web 为右 Shift，与桌面默认的 Tab 不同）。
+- 浏览器 Gamepad API 依赖操作系统/浏览器把设备暴露为标准 Gamepad；Switch 2 手柄
+  （专有 BLE 协议）目前无法在 macOS/浏览器中直接使用。
 - `--smoke` 等桌面 CLI 不适用于 Web；Web 只有页面 UI 与 `window.__nes` 测试钩子。

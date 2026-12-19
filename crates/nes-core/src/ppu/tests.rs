@@ -1,0 +1,236 @@
+use super::*;
+use crate::cartridge::{Cartridge, HEADER_LEN};
+use crate::mapper::{self, Mapper};
+
+fn test_ppu() -> (Ppu, Box<dyn Mapper>, Cartridge) {
+    let mut rom = vec![0u8; HEADER_LEN + 16 * 1024];
+    rom[..4].copy_from_slice(b"NES\x1A");
+    rom[4] = 1; // 16 KiB PRG, CHR RAM
+    let cart = Cartridge::parse(&rom).expect("valid test ROM");
+    let mapper = mapper::create(&cart).expect("NROM mapper");
+    (Ppu::new(), mapper, cart)
+}
+
+fn tick_n(ppu: &mut Ppu, mapper: &mut dyn Mapper, cart: &mut Cartridge, dots: usize) {
+    for _ in 0..dots {
+        ppu.tick(mapper, cart);
+    }
+}
+
+fn write_ppu(ppu: &mut Ppu, mapper: &mut dyn Mapper, cart: &mut Cartridge, addr: u16, data: &[u8]) {
+    ppu.cpu_write(6, (addr >> 8) as u8, mapper, cart);
+    ppu.cpu_write(6, addr as u8, mapper, cart);
+    for &byte in data {
+        ppu.cpu_write(7, byte, mapper, cart);
+    }
+}
+
+#[test]
+fn dots_wrap_at_341_and_scanlines_at_262() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 21);
+    assert_eq!(ppu.position(), (0, 21));
+
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 321);
+    assert_eq!(ppu.position(), (1, 1));
+
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341 * 262);
+    assert_eq!(ppu.position(), (1, 1));
+}
+
+#[test]
+fn vblank_sets_nmi_and_is_cleared_by_status_read() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    ppu.cpu_write(0, 0x80, mapper.as_mut(), &mut cart); // enable NMI
+
+    let mut dots = 0usize;
+    while !ppu.frame_complete() {
+        ppu.tick(mapper.as_mut(), &mut cart);
+        dots += 1;
+        assert!(dots < 341 * 262, "vblank never occurred");
+    }
+    assert_ne!(ppu.status & 0x80, 0);
+    assert!(ppu.take_nmi());
+    assert_eq!(ppu.position(), (241, 2));
+
+    let status = ppu.cpu_read(2, mapper.as_mut(), &mut cart);
+    assert_ne!(status & 0x80, 0);
+    assert_eq!(ppu.status & 0x80, 0);
+    assert!(!ppu.take_nmi());
+}
+
+#[test]
+fn palette_writes_mirror_at_3f10() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F10, &[0x15]);
+    assert_eq!(ppu.read_palette(0x3F00), 0x15);
+    assert_eq!(ppu.read_palette(0x3F10), 0x15);
+
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F04, &[0x2A]);
+    assert_eq!(ppu.read_palette(0x3F14), 0x2A);
+}
+
+#[test]
+fn nametable_mirroring_horizontal_and_vertical() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    let mirroring = mapper.mirroring();
+    assert_eq!(mirroring, Mirroring::Horizontal);
+
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(7, 0xAB, mapper.as_mut(), &mut cart);
+
+    // Horizontal: $2000 and $2400 are the same nametable, $2800 is the other.
+    ppu.cpu_write(6, 0x24, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_read(7, mapper.as_mut(), &mut cart); // prime read buffer
+    assert_eq!(ppu.cpu_read(7, mapper.as_mut(), &mut cart), 0xAB);
+
+    ppu.cpu_write(6, 0x28, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_read(7, mapper.as_mut(), &mut cart); // prime read buffer
+    assert_eq!(ppu.cpu_read(7, mapper.as_mut(), &mut cart), 0x00);
+}
+
+#[test]
+fn renders_background_tile_and_palette() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+
+    // Pattern table tile 1: low plane all ones, high plane all zeroes.
+    let mut tile = vec![0xFF; 8];
+    tile.extend_from_slice(&[0x00; 8]);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x0010, &tile);
+
+    // Fill nametable 0 with tile index 1.
+    write_ppu(
+        &mut ppu,
+        mapper.as_mut(),
+        &mut cart,
+        0x2000,
+        &vec![0x01; 960],
+    );
+
+    // Backdrop = $0F, background palette 0 color 1 = $16.
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F00, &[0x0F, 0x16]);
+
+    // Reset scroll to nametable 0, offset 0, then enable background rendering.
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x0A, mapper.as_mut(), &mut cart); // bg on, left 8 shown
+
+    // Finish scanline 0 (dots 0..340).
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+
+    let expected = crate::ppu::palette::rgb(0x16, false, 0);
+    let pixels = ppu.frame().pixels();
+    for x in 0..256 {
+        let offset = x * 4;
+        assert_eq!(&pixels[offset..offset + 3], &expected, "pixel {x}");
+        assert_eq!(pixels[offset + 3], 255);
+    }
+}
+
+#[test]
+fn render_disabled_produces_backdrop_color() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F00, &[0x0F]);
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+
+    let expected = crate::ppu::palette::rgb(0x0F, false, 0);
+    let pixels = ppu.frame().pixels();
+    assert_eq!(&pixels[0..3], &expected);
+    assert_eq!(pixels[3], 255);
+}
+
+#[test]
+fn sprite_zero_hit_sets_status() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+
+    // Background tile 1: all pixels color 1.
+    let mut tile = vec![0xFF; 8];
+    tile.extend_from_slice(&[0x00; 8]);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x0010, &tile);
+    write_ppu(
+        &mut ppu,
+        mapper.as_mut(),
+        &mut cart,
+        0x2000,
+        &vec![0x01; 960],
+    );
+    // Sprite pattern tile 2 at $0020: same all-ones low plane.
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x0020, &tile);
+
+    // Palette: bg color 1 = $16, sprite palette 0 color 1 = $2A.
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F00, &[0x0F, 0x16]);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F11, &[0x2A]);
+
+    // Sprite 0: Y = 0 (displayed on scanline 1), tile 2, no flip, X = 0.
+    ppu.cpu_write(3, 0, mapper.as_mut(), &mut cart);
+    for byte in [0x00, 0x02, 0x00, 0x00] {
+        ppu.cpu_write(4, byte, mapper.as_mut(), &mut cart);
+    }
+
+    // Reset scroll, enable background and sprites.
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x1E, mapper.as_mut(), &mut cart);
+
+    // Render scanline 1.
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341 + 60);
+    assert_ne!(ppu.status & 0x40, 0);
+}
+
+#[test]
+fn synthetic_background_frame_hash_is_stable() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+
+    let mut color1 = vec![0xFF; 8];
+    color1.extend_from_slice(&[0x00; 8]);
+    let mut color2 = vec![0x00; 8];
+    color2.extend_from_slice(&[0xFF; 8]);
+    let mut color3 = vec![0xFF; 8];
+    color3.extend_from_slice(&[0xFF; 8]);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x0010, &color1);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x0020, &color2);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x0030, &color3);
+
+    let mut nametable = vec![0u8; 960];
+    for y in 0..30usize {
+        for x in 0..32usize {
+            nametable[y * 32 + x] = 1 + ((x + 2 * y) % 3) as u8;
+        }
+    }
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x2000, &nametable);
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x23C0, &[0xE4; 64]);
+
+    let mut palette = vec![0u8; 32];
+    palette[0] = 0x0F;
+    let groups = [
+        [0x16, 0x2A, 0x12],
+        [0x11, 0x21, 0x31],
+        [0x01, 0x02, 0x03],
+        [0x04, 0x05, 0x06],
+    ];
+    for (group, colors) in groups.iter().enumerate() {
+        for (index, &color) in colors.iter().enumerate() {
+            palette[group * 4 + 1 + index] = color;
+        }
+    }
+    palette[16] = palette[0]; // $3F10 mirrors $3F00
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F00, &palette);
+
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x0A, mapper.as_mut(), &mut cart);
+
+    while !ppu.frame_complete() {
+        ppu.tick(mapper.as_mut(), &mut cart);
+    }
+
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in ppu.frame().pixels() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    assert_eq!(hash, 0x0b4a_f2fa_0aa2_5ba5);
+}

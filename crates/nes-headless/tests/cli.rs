@@ -65,7 +65,10 @@ fn writes_ppm_frames() {
         });
         assert!(data.starts_with(ppm_header.as_bytes()));
         assert_eq!(data.len(), ppm_header.len() + 256 * 240 * 3);
-        assert!(data[ppm_header.len()..].iter().all(|&byte| byte == 0));
+        // Rendering is disabled for this all-zero ROM, so the frame is a
+        // uniform backdrop color.
+        let body = &data[ppm_header.len()..];
+        assert!(body.chunks_exact(3).all(|pixel| pixel == &body[..3]));
     }
 
     let _ = fs::remove_dir_all(&dir);

@@ -29,14 +29,13 @@ impl Default for EmulatorConfig {
 /// A complete NES emulator instance.
 ///
 /// Phase C0 establishes the public API and the bus/cartridge plumbing.
-/// CPU/PPU/APU execution lands in later phases; until then
-/// [`Emulator::run_frame`] returns a blank 256x240 frame.
+/// CPU execution and PPU rendering are available from C2; APU audio is
+/// still a stub until C3.
 #[derive(Debug)]
 pub struct Emulator {
     config: EmulatorConfig,
     bus: Bus,
     cpu: Cpu,
-    frame: Frame,
 }
 
 impl Emulator {
@@ -46,12 +45,7 @@ impl Emulator {
         let mut bus = Bus::new(cartridge)?;
         let mut cpu = Cpu::new();
         cpu.reset(&mut bus);
-        Ok(Self {
-            config,
-            bus,
-            cpu,
-            frame: Frame::new(),
-        })
+        Ok(Self { config, bus, cpu })
     }
 
     /// Reset the emulated hardware.
@@ -59,18 +53,24 @@ impl Emulator {
     /// CPU/PPU/APU reset behavior is added with those chips in C1/C2.
     pub fn reset(&mut self) {
         self.bus.reset();
-        self.frame.pixels_mut().fill(0);
         self.cpu.reset(&mut self.bus);
     }
 
     /// Run one complete frame and return its 256x240 RGBA8 framebuffer.
     ///
-    /// C1 provides the CPU through [`Emulator::step_instruction`]; frame
-    /// timing and rendering are completed with the PPU/APU in C2/C3.
-    ///
-    /// TODO(C2): execute CPU/PPU/APU until the PPU completes a frame.
+    /// Runs CPU instructions until the PPU reaches the start of VBlank (the
+    /// visible part of the frame is complete). Audio is not generated yet.
     pub fn run_frame(&mut self) -> &Frame {
-        &self.frame
+        while !self.bus.frame_complete() {
+            if self.cpu.is_halted() {
+                // KIL/JAM locks the CPU; keep the PPU running so frames still end.
+                self.bus.tick_cpu_cycle();
+            } else {
+                self.step_instruction();
+            }
+        }
+        self.bus.clear_frame_complete();
+        self.bus.ppu_frame()
     }
 
     /// Execute exactly one CPU instruction.
@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn new_loads_nrom_and_run_frame_returns_a_blank_frame() {
+    fn new_loads_nrom_and_run_frame_produces_a_full_frame() {
         let mut emulator = Emulator::new(&nrom_rom(0), EmulatorConfig::default()).unwrap();
         assert_eq!(emulator.cartridge().mapper(), 0);
         assert_eq!(emulator.config(), &EmulatorConfig::default());
@@ -163,7 +163,12 @@ mod tests {
 
         let frame = emulator.run_frame();
         assert_eq!(frame.pixels().len(), Frame::BYTE_LEN);
-        assert!(frame.pixels().iter().all(|&byte| byte == 0));
+        assert!(
+            frame
+                .pixels()
+                .chunks_exact(Frame::BYTES_PER_PIXEL)
+                .all(|pixel| pixel[3] == 255)
+        );
     }
 
     #[test]

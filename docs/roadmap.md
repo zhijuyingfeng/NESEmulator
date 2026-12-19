@@ -94,6 +94,31 @@
 
 退出标准：blargg PPU 测试套件通过（或明确记录未过项）；2–3 个 NROM ROM 的标题/画面在无头导出中正确且稳定；帧哈希纳入回归测试。
 
+#### C2 遗留精度问题（已确认，后续修复）
+
+以下问题是 C2 验收时确认的**实际精度偏差**，不是 NES 硬件的预期行为；C2 允许先记录，
+但应在 C5 之前或单独的精度专项中修复（优先级从高到低）：
+
+1. **NMI 采样与 `$2002` 取消窗口**：`vbl_nmi_timing` 的 `5.nmi_suppression`、
+   `6.nmi_disable`、`7.nmi_timing` 仍有 1–2 个 PPU clock 的偏差。根因是当前
+   CPU 以 3 个 PPU dot 为一批推进、NMI 在 CPU 周期起点采样，尚未做到逐 PPU dot
+   的采样相位；会影响依赖精确 NMI 时序的测试和少数游戏。
+2. **sprite overflow 硬件 bug**：`sprite_overflow_tests` 的 `2.Details`、`3.Timing`、
+   `4.Obscure` 未通过；当前只实现了“超过 8 个精灵置 overflow”，未复现硬件的错误
+   计数行为。基础溢出检测（`1.Basics`）和 `5.Emulator` 已通过。
+3. **PPU open-bus 衰减**：`ppu_open_bus` 的测试期望 open-bus 位在约 600ms 内衰减，
+   当前只保存最后一个字节，未实现衰减。
+4. **渲染管线近似**：当前采用“行首滚动快照 + 逐像素合成”，未实现硬件的
+   shift-register 背景流水线；行中写入 `$2005/$2006`、渲染期间访问 `$2007` 等
+   特殊行为属于已知近似。
+
+明确不作为缺陷处理：
+
+- `power_up_palette`：比较的是某一台 NES 的上电随机调色板值，模拟器归零是合理选择，
+  不要求匹配。
+- `ppu_vbl_nmi`、`ppu_read_buffer` 未能运行：分别因为 ROM 使用 MMC1（mapper 1）
+  和 CNROM（mapper 3），等待 C4 的 mapper 支持后再运行；这不是 PPU 已通过。
+
 ### C3：APU 2A03（约 1–2 周）
 
 - 方波 ×2、三角波、噪声、DMC 通道；length/envelope/sweep；frame counter 与 IRQ；DMC DMA；非线性和混音表；高通/低通滤波。

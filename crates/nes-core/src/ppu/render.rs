@@ -1,0 +1,182 @@
+//! Background and sprite rendering for the 2C02.
+
+use super::{Ppu, SpriteSlot, palette};
+use crate::address::PpuAddr;
+use crate::cartridge::Cartridge;
+use crate::frame::Frame;
+use crate::mapper::Mapper;
+
+impl Ppu {
+    /// Snapshot the scroll state and evaluate sprites at the start of a line.
+    pub(super) fn begin_line(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+        self.line_v = self.v;
+        self.line_fine_x = self.fine_x;
+        self.sprite_count = 0;
+
+        if self.mask & 0x18 == 0 {
+            return;
+        }
+
+        let height: i16 = if self.control & 0x20 != 0 { 16 } else { 8 };
+        let mut count = 0usize;
+        for index in 0..64usize {
+            let base = index * 4;
+            let y = self.oam[base];
+            let row = self.scanline as i16 - i16::from(y) - 1;
+            if row < 0 || row >= height {
+                continue;
+            }
+            if count >= 8 {
+                self.status |= 0x20;
+                break;
+            }
+
+            let tile = self.oam[base + 1];
+            let attr = self.oam[base + 2];
+            let x = self.oam[base + 3];
+            let mut row = row as u8;
+            if attr & 0x80 != 0 {
+                row = height as u8 - 1 - row;
+            }
+
+            let (pattern_base, tile_index) = if height == 16 {
+                let pattern_base = if tile & 0x01 != 0 { 0x1000u16 } else { 0 };
+                let mut tile_index = tile & 0xFE;
+                if row >= 8 {
+                    tile_index = tile_index.wrapping_add(1);
+                }
+                (pattern_base, tile_index)
+            } else {
+                let pattern_base = if self.control & 0x08 != 0 {
+                    0x1000u16
+                } else {
+                    0
+                };
+                (pattern_base, tile)
+            };
+
+            let addr = pattern_base + u16::from(tile_index) * 16 + u16::from(row & 0x07);
+            let low = mapper.ppu_read(PpuAddr::new(addr), cart);
+            let high = mapper.ppu_read(PpuAddr::new(addr + 8), cart);
+            self.sprites[count] = SpriteSlot {
+                x,
+                attr,
+                low,
+                high,
+                sprite_zero: index == 0,
+            };
+            count += 1;
+        }
+        self.sprite_count = count;
+    }
+
+    /// Render one visible pixel for the current dot.
+    pub(super) fn render_pixel(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+        let x = (self.dot - 1) as u8;
+        let bg_enabled = self.mask & 0x08 != 0 && (x >= 8 || self.mask & 0x02 != 0);
+        let sprites_enabled = self.mask & 0x10 != 0 && (x >= 8 || self.mask & 0x04 != 0);
+
+        let (mut bg_pixel, mut bg_palette) = (0u8, 0u8);
+        if bg_enabled {
+            let (pixel, palette) = self.background_pixel(x, mapper, cart);
+            bg_pixel = pixel;
+            bg_palette = palette;
+        }
+
+        let mut sprite_pixel = 0u8;
+        let mut sprite_palette = 0u8;
+        let mut sprite_priority = false;
+        let mut sprite_zero = false;
+        if sprites_enabled {
+            for &slot in self.sprites.iter().take(self.sprite_count) {
+                let dx = i16::from(x) - i16::from(slot.x);
+                if !(0..8).contains(&dx) {
+                    continue;
+                }
+                let column = dx as u8;
+                let bit = if slot.attr & 0x40 != 0 {
+                    column
+                } else {
+                    7 - column
+                };
+                let low = (slot.low >> bit) & 1;
+                let high = (slot.high >> bit) & 1;
+                let pixel = (high << 1) | low;
+                if pixel == 0 {
+                    continue;
+                }
+                sprite_pixel = pixel;
+                sprite_palette = slot.attr & 0x03;
+                sprite_priority = slot.attr & 0x20 != 0;
+                sprite_zero = slot.sprite_zero;
+                break;
+            }
+        }
+
+        if bg_pixel != 0 && sprite_pixel != 0 && sprite_zero && x != 255 {
+            self.status |= 0x40;
+        }
+
+        let palette_index = if bg_pixel == 0 {
+            if sprite_pixel == 0 {
+                0
+            } else {
+                0x10 + u16::from(sprite_palette) * 4 + u16::from(sprite_pixel)
+            }
+        } else if sprite_pixel == 0 || sprite_priority {
+            u16::from(bg_palette) * 4 + u16::from(bg_pixel)
+        } else {
+            0x10 + u16::from(sprite_palette) * 4 + u16::from(sprite_pixel)
+        };
+
+        let entry = self.read_palette(palette_index);
+        let [r, g, b] = palette::rgb(entry, self.mask & 0x01 != 0, (self.mask >> 5) & 0x07);
+        let offset =
+            (usize::from(self.scanline) * Frame::WIDTH + usize::from(x)) * Frame::BYTES_PER_PIXEL;
+        let pixels = self.frame.pixels_mut();
+        pixels[offset..offset + 4].copy_from_slice(&[r, g, b, 255]);
+    }
+
+    fn background_pixel(&self, x: u8, mapper: &mut dyn Mapper, cart: &mut Cartridge) -> (u8, u8) {
+        let v = self.line_v;
+        let coarse_x0 = v & 0x001F;
+        let coarse_y = (v >> 5) & 0x001F;
+        let fine_y = ((v >> 12) & 0x0007) as u8;
+        let nametable = ((v >> 10) & 0x0003) as u8;
+
+        let pos = u16::from(x) + u16::from(self.line_fine_x);
+        let tile_offset = pos / 8;
+        let pixel_in_tile = (pos % 8) as u8;
+
+        let mut coarse_x = coarse_x0 + tile_offset;
+        let mut nametable_x = nametable & 1;
+        let nametable_y = (nametable >> 1) & 1;
+        if coarse_x >= 32 {
+            coarse_x -= 32;
+            nametable_x ^= 1;
+        }
+
+        let nt = nametable_x | (nametable_y << 1);
+        let mirroring = mapper.mirroring();
+        let base = 0x2000 + u16::from(nt) * 0x0400;
+        let tile = self.nametable_read(base + coarse_y * 32 + coarse_x, mirroring);
+        let attribute = self.nametable_read(
+            base + 0x03C0 + (coarse_y / 4) * 8 + (coarse_x / 4),
+            mirroring,
+        );
+        let shift = ((coarse_y & 2) << 1) | (coarse_x & 2);
+        let palette = (attribute >> shift) & 0x03;
+
+        let pattern_base = if self.control & 0x10 != 0 {
+            0x1000u16
+        } else {
+            0
+        };
+        let addr = pattern_base + u16::from(tile) * 16 + u16::from(fine_y);
+        let low = mapper.ppu_read(PpuAddr::new(addr), cart);
+        let high = mapper.ppu_read(PpuAddr::new(addr + 8), cart);
+        let bit = 7 - pixel_in_tile;
+        let pixel = (((high >> bit) & 1) << 1) | ((low >> bit) & 1);
+        (pixel, palette)
+    }
+}

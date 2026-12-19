@@ -86,6 +86,7 @@ pub struct Cartridge {
     prg_rom: Box<[u8]>,
     chr_mem: Box<[u8]>,
     trainer: Option<Box<[u8]>>,
+    prg_ram: Box<[u8]>,
 }
 
 impl Cartridge {
@@ -181,6 +182,9 @@ impl Cartridge {
             prg_rom,
             chr_mem,
             trainer,
+            // C4 will size PRG RAM from NES 2.0 fields; 8 KiB is the common
+            // NROM default and is what the third-party test ROMs expect.
+            prg_ram: vec![0; 8 * 1024].into_boxed_slice(),
         })
     }
 
@@ -222,6 +226,16 @@ impl Cartridge {
     /// Mutable CHR memory (used for CHR RAM writes).
     pub fn chr_mut(&mut self) -> &mut [u8] {
         &mut self.chr_mem
+    }
+
+    /// Work RAM mapped at `$6000-$7FFF`.
+    pub fn prg_ram(&self) -> &[u8] {
+        &self.prg_ram
+    }
+
+    /// Mutable PRG RAM.
+    pub fn prg_ram_mut(&mut self) -> &mut [u8] {
+        &mut self.prg_ram
     }
 
     /// Whether CHR memory is RAM (the header declares no CHR ROM).

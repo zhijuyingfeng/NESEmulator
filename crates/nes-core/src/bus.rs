@@ -1,13 +1,14 @@
 //! CPU/PPU bus and memory map.
 //!
-//! C0 implements the full CPU address map with 2 KiB WRAM, controller
-//! strobe/shift registers, an open-bus latch and cartridge/mapper routing.
-//! PPU registers and APU registers are placeholders until C2/C3.
+//! Implements the CPU address map, 2 KiB WRAM, controller strobe/shift
+//! registers, an open-bus latch, cartridge/mapper routing and the PPU register
+//! window. APU registers remain placeholders until C3.
 
 use crate::address::{CpuAddr, PpuAddr};
 use crate::buttons::Buttons;
 use crate::cartridge::Cartridge;
 use crate::error::RomError;
+use crate::frame::Frame;
 use crate::mapper::{self, Mapper};
 use crate::ppu::Ppu;
 
@@ -65,6 +66,7 @@ pub struct Bus {
     controllers: [Controller; 2],
     open_bus: u8,
     ppu: Ppu,
+    oam_dma: Option<u8>,
 }
 
 impl Bus {
@@ -78,6 +80,7 @@ impl Bus {
             controllers: [Controller::new(), Controller::new()],
             open_bus: 0,
             ppu: Ppu::new(),
+            oam_dma: None,
         })
     }
 
@@ -109,7 +112,7 @@ impl Bus {
             }
             0x2000..=0x3FFF => self.ppu_register_write(addr, value),
             0x4000..=0x401F => match addr.get() {
-                0x4014 => self.begin_oam_dma(value),
+                0x4014 => self.oam_dma = Some(value),
                 0x4016 => {
                     self.controllers[0].write(value);
                     self.controllers[1].write(value);
@@ -126,7 +129,6 @@ impl Bus {
         if addr.get() <= 0x1FFF {
             self.mapper.ppu_read(addr, &mut self.cartridge)
         } else {
-            // TODO(C2): nametable RAM and palette RAM live in the PPU.
             0
         }
     }
@@ -136,7 +138,6 @@ impl Bus {
         if addr.get() <= 0x1FFF {
             self.mapper.ppu_write(addr, value, &mut self.cartridge);
         }
-        // TODO(C2): nametable RAM and palette RAM live in the PPU.
     }
 
     /// Set the pressed buttons for controller `port` (0 or 1).
@@ -158,12 +159,55 @@ impl Bus {
 
     /// Advance PPU/APU timing by one CPU cycle.
     pub(crate) fn tick_cpu_cycle(&mut self) {
-        self.ppu.tick_cpu_cycle();
+        let Bus {
+            ppu,
+            mapper,
+            cartridge,
+            ..
+        } = self;
+        for _ in 0..3 {
+            ppu.tick(mapper.as_mut(), cartridge);
+        }
     }
 
     /// Current PPU position as `(scanline, dot)`.
     pub fn ppu_position(&self) -> (u16, u16) {
         self.ppu.position()
+    }
+
+    /// Read-only access to the PPU.
+    pub fn ppu(&self) -> &Ppu {
+        &self.ppu
+    }
+
+    /// Whether the PPU has completed the visible part of a frame.
+    pub fn frame_complete(&self) -> bool {
+        self.ppu.frame_complete()
+    }
+
+    /// Consume the frame-complete flag.
+    pub fn clear_frame_complete(&mut self) {
+        self.ppu.clear_frame_complete();
+    }
+
+    /// The PPU's framebuffer.
+    pub fn ppu_frame(&self) -> &Frame {
+        self.ppu.frame()
+    }
+
+    /// Consume a pending PPU NMI request.
+    pub(crate) fn take_nmi(&mut self) -> bool {
+        self.ppu.take_nmi()
+    }
+
+    /// Consume a pending OAM DMA request.
+    pub(crate) fn take_oam_dma(&mut self) -> Option<u8> {
+        self.oam_dma.take()
+    }
+
+    /// Write one byte to OAM during OAM DMA.
+    pub(crate) fn oam_dma_write(&mut self, value: u8) {
+        self.ppu.oam_dma_write(value);
     }
 
     /// Reset controllers, mapper state and the open-bus latch.
@@ -176,14 +220,30 @@ impl Bus {
         }
         self.mapper.reset();
         self.ppu.reset();
+        self.oam_dma = None;
     }
 
-    // TODO(C2): PPU registers are implemented with the PPU chip.
-    fn ppu_register_read(&self, _addr: CpuAddr) -> u8 {
-        self.open_bus
+    fn ppu_register_read(&mut self, addr: CpuAddr) -> u8 {
+        let reg = (addr.get() & 0x0007) as u8;
+        let Bus {
+            ppu,
+            mapper,
+            cartridge,
+            ..
+        } = self;
+        ppu.cpu_read(reg, mapper.as_mut(), cartridge)
     }
 
-    fn ppu_register_write(&mut self, _addr: CpuAddr, _value: u8) {}
+    fn ppu_register_write(&mut self, addr: CpuAddr, value: u8) {
+        let reg = (addr.get() & 0x0007) as u8;
+        let Bus {
+            ppu,
+            mapper,
+            cartridge,
+            ..
+        } = self;
+        ppu.cpu_write(reg, value, mapper.as_mut(), cartridge);
+    }
 
     // TODO(C3): APU register window; $4015 status reads and writes.
     fn apu_register_read(&self, _addr: CpuAddr) -> u8 {
@@ -191,9 +251,6 @@ impl Bus {
     }
 
     fn apu_register_write(&mut self, _addr: CpuAddr, _value: u8) {}
-
-    // TODO(C2): hand the page to the PPU and stall the CPU for 513/514 cycles.
-    fn begin_oam_dma(&mut self, _page: u8) {}
 }
 
 #[cfg(test)]
@@ -244,7 +301,8 @@ mod tests {
 
         bus.cpu_write(CpuAddr::new(0x0000), 0xCD);
         assert_eq!(bus.cpu_read(CpuAddr::new(0x0000)), 0xCD);
-        // PPU register reads are placeholders in C0 and return open bus.
+        // Reading a write-only PPU register returns the PPU I/O latch.
+        bus.cpu_write(CpuAddr::new(0x2003), 0xCD);
         assert_eq!(bus.cpu_read(CpuAddr::new(0x2000)), 0xCD);
         // $4014 (OAM DMA) is write-only and reads as open bus.
         assert_eq!(bus.cpu_read(CpuAddr::new(0x4014)), 0xCD);

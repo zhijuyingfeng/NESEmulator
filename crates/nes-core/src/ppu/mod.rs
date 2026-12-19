@@ -1,47 +1,157 @@
 //! PPU: Ricoh 2C02.
 //!
-//! C1 only needs the dot/scanline timing counter so the CPU can run against the
-//! nestest golden log (which records PPU position). Rendering, registers and
-//! the frame loop are implemented in C2.
+//! C2 implements the CPU-visible registers, Loopy scrolling, nametable/palette
+//! memory, background and sprite rendering, VBlank/NMI, sprite 0 hit, OAM DMA
+//! and the frame loop. Each `tick` advances exactly one PPU dot.
 
-/// Minimal PPU timing state for C1.
-#[derive(Debug, Clone)]
+mod palette;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use crate::address::PpuAddr;
+use crate::cartridge::{Cartridge, Mirroring};
+use crate::frame::Frame;
+use crate::mapper::Mapper;
+
+const OAM_SIZE: usize = 256;
+const PALETTE_SIZE: usize = 32;
+const VRAM_SIZE: usize = 0x1000;
+
+/// A sprite selected for the current scanline.
+#[derive(Copy, Clone, Debug, Default)]
+struct SpriteSlot {
+    x: u8,
+    attr: u8,
+    low: u8,
+    high: u8,
+    sprite_zero: bool,
+}
+
+/// Ricoh 2C02 PPU state.
+#[derive(Debug)]
 pub struct Ppu {
+    control: u8,
+    mask: u8,
+    status: u8,
+    oam_addr: u8,
+    oam: [u8; OAM_SIZE],
+    palette: [u8; PALETTE_SIZE],
+    vram: Box<[u8]>,
+    v: u16,
+    t: u16,
+    fine_x: u8,
+    write_toggle: bool,
+    read_buffer: u8,
+    io_bus: u8,
     scanline: u16,
     dot: u16,
+    odd_frame: bool,
+    frame_complete: bool,
+    suppress_vblank: bool,
+    nmi_pending: bool,
+    nmi_line: bool,
+    frame: Frame,
+    line_v: u16,
+    line_fine_x: u8,
+    sprites: [SpriteSlot; 8],
+    sprite_count: usize,
 }
 
 impl Ppu {
-    /// Create a PPU at scanline 0, dot 0.
+    /// Create a powered-on PPU at scanline 0, dot 0.
     pub fn new() -> Self {
         Self {
+            control: 0,
+            mask: 0,
+            status: 0,
+            oam_addr: 0,
+            oam: [0; OAM_SIZE],
+            palette: [0; PALETTE_SIZE],
+            vram: vec![0; VRAM_SIZE].into_boxed_slice(),
+            v: 0,
+            t: 0,
+            fine_x: 0,
+            write_toggle: false,
+            read_buffer: 0,
+            io_bus: 0,
             scanline: 0,
             dot: 0,
+            odd_frame: false,
+            frame_complete: false,
+            suppress_vblank: false,
+            nmi_pending: false,
+            nmi_line: false,
+            frame: Frame::new(),
+            line_v: 0,
+            line_fine_x: 0,
+            sprites: [SpriteSlot::default(); 8],
+            sprite_count: 0,
         }
     }
 
-    /// Reset timing to scanline 0, dot 0.
+    /// Reset all PPU state.
     pub fn reset(&mut self) {
-        self.scanline = 0;
-        self.dot = 0;
+        *self = Self::new();
     }
 
-    /// Advance three PPU dots for one CPU cycle (NTSC).
-    pub fn tick_cpu_cycle(&mut self) {
-        for _ in 0..3 {
-            self.tick_dot();
+    /// Advance one PPU dot.
+    pub(crate) fn tick(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+        let rendering_enabled = self.mask & 0x18 != 0;
+
+        if self.scanline == 241 && self.dot == 1 {
+            if self.suppress_vblank {
+                self.suppress_vblank = false;
+            } else {
+                self.status |= 0x80;
+                self.frame_complete = true;
+                self.update_nmi();
+            }
         }
+        if self.scanline == 261 && self.dot == 1 {
+            self.status &= !0xE0;
+            self.update_nmi();
+        }
+
+        if self.scanline < 240 && self.dot == 0 {
+            self.begin_line(mapper, cart);
+        }
+        if self.scanline < 240 && (1..=256).contains(&self.dot) {
+            self.render_pixel(mapper, cart);
+        }
+
+        if rendering_enabled && (self.scanline < 240 || self.scanline == 261) {
+            if self.dot == 256 {
+                self.increment_y();
+            } else if self.dot == 257 {
+                self.copy_horizontal();
+            } else if self.scanline == 261 && (280..=304).contains(&self.dot) {
+                self.copy_vertical();
+            }
+        }
+
+        self.advance_dot(rendering_enabled);
     }
 
-    fn tick_dot(&mut self) {
+    fn advance_dot(&mut self, rendering_enabled: bool) {
+        // On odd frames the pre-render scanline is one dot shorter when
+        // rendering is enabled (dot 340 is skipped).
+        if self.scanline == 261 && self.dot == 339 && self.odd_frame && rendering_enabled {
+            self.dot = 0;
+            self.scanline = 0;
+            self.odd_frame = !self.odd_frame;
+            return;
+        }
+
         self.dot += 1;
         if self.dot >= 341 {
             self.dot = 0;
-            self.scanline = if self.scanline >= 261 {
-                0
+            if self.scanline >= 261 {
+                self.scanline = 0;
+                self.odd_frame = !self.odd_frame;
             } else {
-                self.scanline + 1
-            };
+                self.scanline += 1;
+            }
         }
     }
 
@@ -49,40 +159,243 @@ impl Ppu {
     pub fn position(&self) -> (u16, u16) {
         (self.scanline, self.dot)
     }
+
+    /// Whether the visible part of a frame has completed.
+    pub fn frame_complete(&self) -> bool {
+        self.frame_complete
+    }
+
+    /// Consume the frame-complete flag.
+    pub fn clear_frame_complete(&mut self) {
+        self.frame_complete = false;
+    }
+
+    /// The framebuffer most recently rendered.
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// Consume a pending NMI request.
+    pub fn take_nmi(&mut self) -> bool {
+        std::mem::take(&mut self.nmi_pending)
+    }
+
+    /// Write one byte to OAM during OAM DMA (increments OAMADDR).
+    pub(crate) fn oam_dma_write(&mut self, value: u8) {
+        self.oam[usize::from(self.oam_addr)] = value;
+        self.oam_addr = self.oam_addr.wrapping_add(1);
+    }
+
+    pub(crate) fn cpu_read(
+        &mut self,
+        reg: u8,
+        mapper: &mut dyn Mapper,
+        cart: &mut Cartridge,
+    ) -> u8 {
+        match reg & 0x07 {
+            2 => {
+                let result = (self.status & 0xE0) | (self.io_bus & 0x1F);
+                if self.scanline == 241 && self.dot == 1 {
+                    // Reading $2002 on the clock VBL would be set suppresses it
+                    // for this frame (including NMI).
+                    self.suppress_vblank = true;
+                }
+                self.status &= !0x80;
+                self.write_toggle = false;
+                self.io_bus = result;
+                self.update_nmi();
+                result
+            }
+            4 => {
+                let value = self.oam[usize::from(self.oam_addr)];
+                self.io_bus = value;
+                value
+            }
+            7 => {
+                let addr = self.v & 0x3FFF;
+                let mirroring = mapper.mirroring();
+                let result = if addr >= 0x3F00 {
+                    let palette_value = self.read_palette(addr);
+                    self.read_buffer = self.ppu_bus_read(self.v & 0x2FFF, mirroring, mapper, cart);
+                    palette_value
+                } else {
+                    let buffered = self.read_buffer;
+                    self.read_buffer = self.ppu_bus_read(addr, mirroring, mapper, cart);
+                    buffered
+                };
+                self.increment_vram_addr();
+                self.io_bus = result;
+                result
+            }
+            _ => self.io_bus,
+        }
+    }
+
+    pub(crate) fn cpu_write(
+        &mut self,
+        reg: u8,
+        value: u8,
+        mapper: &mut dyn Mapper,
+        cart: &mut Cartridge,
+    ) {
+        match reg & 0x07 {
+            0 => {
+                self.control = value;
+                self.t = (self.t & !0x0C00) | ((u16::from(value) & 0x03) << 10);
+                self.update_nmi();
+            }
+            1 => self.mask = value,
+            2 => {}
+            3 => self.oam_addr = value,
+            4 => {
+                self.oam[usize::from(self.oam_addr)] = value;
+                self.oam_addr = self.oam_addr.wrapping_add(1);
+            }
+            5 => {
+                if self.write_toggle {
+                    self.t = (self.t & !0x73E0)
+                        | ((u16::from(value) & 0x07) << 12)
+                        | ((u16::from(value) & 0xF8) << 2);
+                    self.write_toggle = false;
+                } else {
+                    self.t = (self.t & !0x001F) | (u16::from(value) >> 3);
+                    self.fine_x = value & 0x07;
+                    self.write_toggle = true;
+                }
+            }
+            6 => {
+                if self.write_toggle {
+                    self.t = (self.t & 0xFF00) | u16::from(value);
+                    self.v = self.t;
+                    self.write_toggle = false;
+                } else {
+                    self.t = (self.t & 0x00FF) | ((u16::from(value) & 0x3F) << 8);
+                    self.write_toggle = true;
+                }
+            }
+            7 => {
+                let addr = self.v & 0x3FFF;
+                let mirroring = mapper.mirroring();
+                self.ppu_bus_write(addr, value, mirroring, mapper, cart);
+                self.increment_vram_addr();
+            }
+            _ => unreachable!("PPU register index is masked to 3 bits"),
+        }
+        self.io_bus = value;
+    }
+
+    fn increment_vram_addr(&mut self) {
+        let increment = if self.control & 0x04 != 0 { 32 } else { 1 };
+        self.v = self.v.wrapping_add(increment) & 0x7FFF;
+    }
+
+    fn increment_y(&mut self) {
+        if self.v & 0x7000 != 0x7000 {
+            self.v = self.v.wrapping_add(0x1000) & 0x7FFF;
+        } else {
+            self.v &= !0x7000;
+            let mut y = (self.v & 0x03E0) >> 5;
+            if y == 29 {
+                y = 0;
+                self.v ^= 0x0800;
+            } else if y == 31 {
+                y = 0;
+            } else {
+                y += 1;
+            }
+            self.v = (self.v & !0x03E0) | (y << 5);
+        }
+    }
+
+    fn copy_horizontal(&mut self) {
+        self.v = (self.v & !0x041F) | (self.t & 0x041F);
+    }
+
+    fn copy_vertical(&mut self) {
+        self.v = (self.v & !0x7BE0) | (self.t & 0x7BE0);
+    }
+
+    fn update_nmi(&mut self) {
+        let line = (self.status & 0x80 != 0) && (self.control & 0x80 != 0);
+        if line && !self.nmi_line {
+            self.nmi_pending = true;
+        }
+        self.nmi_line = line;
+    }
+
+    fn ppu_bus_read(
+        &mut self,
+        addr: u16,
+        mirroring: Mirroring,
+        mapper: &mut dyn Mapper,
+        cart: &mut Cartridge,
+    ) -> u8 {
+        let addr = addr & 0x3FFF;
+        match addr {
+            0x0000..=0x1FFF => mapper.ppu_read(PpuAddr::new(addr), cart),
+            0x2000..=0x3EFF => {
+                let offset = (addr - 0x2000) & 0x0FFF;
+                self.vram[Self::nametable_index(offset, mirroring)]
+            }
+            0x3F00..=0x3FFF => self.read_palette(addr),
+            _ => 0,
+        }
+    }
+
+    fn ppu_bus_write(
+        &mut self,
+        addr: u16,
+        value: u8,
+        mirroring: Mirroring,
+        mapper: &mut dyn Mapper,
+        cart: &mut Cartridge,
+    ) {
+        let addr = addr & 0x3FFF;
+        match addr {
+            0x0000..=0x1FFF => mapper.ppu_write(PpuAddr::new(addr), value, cart),
+            0x2000..=0x3EFF => {
+                let offset = (addr - 0x2000) & 0x0FFF;
+                let index = Self::nametable_index(offset, mirroring);
+                self.vram[index] = value;
+            }
+            0x3F00..=0x3FFF => self.write_palette(addr, value),
+            _ => {}
+        }
+    }
+
+    fn nametable_index(offset: u16, mirroring: Mirroring) -> usize {
+        let index = match mirroring {
+            Mirroring::Horizontal => (offset & 0x03FF) | ((offset >> 1) & 0x0400),
+            Mirroring::Vertical => offset & 0x07FF,
+            Mirroring::FourScreen => offset & 0x0FFF,
+        };
+        usize::from(index)
+    }
+
+    fn palette_index(addr: u16) -> usize {
+        let mut index = usize::from(addr & 0x001F);
+        if index & 0x13 == 0x10 {
+            index -= 0x10;
+        }
+        index
+    }
+
+    pub(super) fn read_palette(&self, addr: u16) -> u8 {
+        self.palette[Self::palette_index(addr)] & 0x3F
+    }
+
+    fn write_palette(&mut self, addr: u16, value: u8) {
+        self.palette[Self::palette_index(addr)] = value & 0x3F;
+    }
+
+    pub(super) fn nametable_read(&self, addr: u16, mirroring: Mirroring) -> u8 {
+        let offset = (addr.wrapping_sub(0x2000)) & 0x0FFF;
+        self.vram[Self::nametable_index(offset, mirroring)]
+    }
 }
 
 impl Default for Ppu {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cpu_cycles_advance_three_dots() {
-        let mut ppu = Ppu::new();
-        for _ in 0..7 {
-            ppu.tick_cpu_cycle();
-        }
-        assert_eq!(ppu.position(), (0, 21));
-
-        for _ in 0..107 {
-            ppu.tick_cpu_cycle();
-        }
-        // 114 CPU cycles = 342 dots = scanline 1, dot 1.
-        assert_eq!(ppu.position(), (1, 1));
-    }
-
-    #[test]
-    fn scanline_wraps_after_262_lines() {
-        let mut ppu = Ppu::new();
-        // 29781 CPU cycles = 89343 dots: one frame (89342 dots) plus one dot.
-        for _ in 0..(341 * 262 / 3 + 1) {
-            ppu.tick_cpu_cycle();
-        }
-        assert_eq!(ppu.position(), (0, 1));
     }
 }

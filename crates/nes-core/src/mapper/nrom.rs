@@ -19,6 +19,11 @@ impl Nrom {
 
 impl Mapper for Nrom {
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8> {
+        if (0x6000..=0x7FFF).contains(&addr.get()) {
+            let ram = cart.prg_ram();
+            let offset = usize::from(addr.get() - 0x6000);
+            return Some(ram[offset % ram.len()]);
+        }
         let offset = usize::from(addr.get().checked_sub(0x8000)?);
         let prg = cart.prg_rom();
         if prg.is_empty() {
@@ -27,8 +32,13 @@ impl Mapper for Nrom {
         Some(prg[offset % prg.len()])
     }
 
-    fn cpu_write(&mut self, _addr: CpuAddr, _value: u8, _cart: &mut Cartridge) {
-        // NROM has no mapper registers. PRG RAM/trainer mapping is added later.
+    fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
+        if (0x6000..=0x7FFF).contains(&addr.get()) {
+            let ram = cart.prg_ram_mut();
+            let offset = usize::from(addr.get() - 0x6000);
+            ram[offset % ram.len()] = value;
+        }
+        // NROM has no mapper registers. Trainer mapping is added later.
     }
 
     fn ppu_read(&mut self, addr: PpuAddr, cart: &mut Cartridge) -> u8 {
@@ -88,7 +98,8 @@ mod tests {
         let mut cart = make_cart(1, 1);
         let mut mapper = Nrom::new(cart.mirroring());
 
-        assert_eq!(mapper.cpu_read(CpuAddr::new(0x7FFF), &mut cart), None);
+        // $6000-$7FFF is PRG RAM, not PRG ROM.
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0x7FFF), &mut cart), Some(0));
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));
         assert_eq!(mapper.cpu_read(CpuAddr::new(0xBFFF), &mut cart), Some(0x3F));
         // The 16 KiB PRG ROM is mirrored at $C000-$FFFF.
@@ -136,5 +147,14 @@ mod tests {
             Nrom::new(Mirroring::Vertical).mirroring(),
             Mirroring::Vertical
         );
+    }
+
+    #[test]
+    fn prg_ram_is_readable_and_writable() {
+        let mut cart = make_cart(1, 1);
+        let mut mapper = Nrom::new(cart.mirroring());
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0x6000), &mut cart), Some(0));
+        mapper.cpu_write(CpuAddr::new(0x7FFF), 0x5A, &mut cart);
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0x7FFF), &mut cart), Some(0x5A));
     }
 }

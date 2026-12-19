@@ -80,6 +80,9 @@ impl Cpu {
         if self.halted {
             return;
         }
+        if let Some(page) = bus.take_oam_dma() {
+            self.run_oam_dma(bus, page);
+        }
         if self.nmi_pending {
             self.nmi_pending = false;
             self.service_interrupt(bus, 0xFFFA);
@@ -854,7 +857,25 @@ impl Cpu {
         self.pc = CpuAddr::new(u16::from(lo) | (u16::from(hi) << 8));
     }
 
+    fn run_oam_dma(&mut self, bus: &mut Bus, page: u8) {
+        // 256 bytes, one read + one write cycle each, plus 1 or 2 alignment
+        // cycles depending on CPU cycle parity.
+        let total_cycles = if self.cycles % 2 == 0 { 513 } else { 514 };
+        for byte in 0u16..256 {
+            let addr = CpuAddr::new((u16::from(page) << 8) | byte);
+            let value = self.read_cycle(bus, addr);
+            bus.oam_dma_write(value);
+            self.idle_cycle(bus);
+        }
+        for _ in 512..total_cycles {
+            self.idle_cycle(bus);
+        }
+    }
+
     fn read_cycle(&mut self, bus: &mut Bus, addr: CpuAddr) -> u8 {
+        if bus.take_nmi() {
+            self.nmi_pending = true;
+        }
         let value = bus.cpu_read(addr);
         bus.tick_cpu_cycle();
         self.cycles += 1;
@@ -862,12 +883,18 @@ impl Cpu {
     }
 
     fn write_cycle(&mut self, bus: &mut Bus, addr: CpuAddr, value: u8) {
+        if bus.take_nmi() {
+            self.nmi_pending = true;
+        }
         bus.cpu_write(addr, value);
         bus.tick_cpu_cycle();
         self.cycles += 1;
     }
 
     fn idle_cycle(&mut self, bus: &mut Bus) {
+        if bus.take_nmi() {
+            self.nmi_pending = true;
+        }
         bus.tick_cpu_cycle();
         self.cycles += 1;
     }

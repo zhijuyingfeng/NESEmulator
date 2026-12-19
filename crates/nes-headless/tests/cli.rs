@@ -24,6 +24,12 @@ fn minimal_nrom() -> Vec<u8> {
     rom
 }
 
+fn nrom_with_code(code: &[u8]) -> Vec<u8> {
+    let mut rom = minimal_nrom();
+    rom[16..16 + code.len()].copy_from_slice(code);
+    rom
+}
+
 fn headless() -> Command {
     Command::new(env!("CARGO_BIN_EXE_nes-headless"))
 }
@@ -94,6 +100,56 @@ fn rejects_a_bad_rom_file() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("ROM is too short"), "stderr: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nestest_mode_compares_cpu_state_and_reports_mismatches() {
+    let dir = temp_dir("nestest");
+    let rom_path = dir.join("mini.nes");
+    let log_path = dir.join("mini.log");
+    // LDA #$01; STA $10
+    fs::write(&rom_path, nrom_with_code(&[0xA9, 0x01, 0x85, 0x10])).expect("write test ROM");
+
+    let good_log = concat!(
+        "C000  A9 01     LDA #$01      A:00 X:00 Y:00 P:24 SP:FD PPU:  0, 21 CYC:7\n",
+        "C002  85 10     STA $10       A:01 X:00 Y:00 P:24 SP:FD PPU:  0, 27 CYC:9\n",
+    );
+    fs::write(&log_path, good_log).expect("write golden log");
+
+    let output = headless()
+        .arg("--nestest")
+        .arg("--rom")
+        .arg(&rom_path)
+        .arg("--log")
+        .arg(&log_path)
+        .output()
+        .expect("run nes-headless");
+    assert!(
+        output.status.success(),
+        "nes-headless failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("2 instructions matched"),
+        "stdout: {stdout}"
+    );
+
+    // A wrong expected value must fail the comparison.
+    fs::write(&log_path, good_log.replace("A:01", "A:02")).expect("write bad golden log");
+    let output = headless()
+        .arg("--nestest")
+        .arg("--rom")
+        .arg(&rom_path)
+        .arg("--log")
+        .arg(&log_path)
+        .output()
+        .expect("run nes-headless");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mismatch"), "stderr: {stderr}");
 
     let _ = fs::remove_dir_all(&dir);
 }

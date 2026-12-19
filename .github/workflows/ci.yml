@@ -59,4 +59,4 @@ jobs:
       - name: Fetch test ROMs
         run: ./scripts/fetch-test-roms.sh
       - name: Run headless against nestest
-        run: cargo run -q -p nes-headless -- --rom tests/roms/nestest.nes --frames 1
+        run: cargo run -q -p nes-headless -- --nestest --rom tests/roms/nestest.nes

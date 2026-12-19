@@ -9,6 +9,7 @@ use crate::buttons::Buttons;
 use crate::cartridge::Cartridge;
 use crate::error::RomError;
 use crate::mapper::{self, Mapper};
+use crate::ppu::Ppu;
 
 /// Size of the NES internal CPU RAM.
 pub const RAM_SIZE: usize = 0x800;
@@ -63,6 +64,7 @@ pub struct Bus {
     mapper: Box<dyn Mapper>,
     controllers: [Controller; 2],
     open_bus: u8,
+    ppu: Ppu,
 }
 
 impl Bus {
@@ -75,6 +77,7 @@ impl Bus {
             mapper,
             controllers: [Controller::new(), Controller::new()],
             open_bus: 0,
+            ppu: Ppu::new(),
         })
     }
 
@@ -153,6 +156,16 @@ impl Bus {
         self.open_bus
     }
 
+    /// Advance PPU/APU timing by one CPU cycle.
+    pub(crate) fn tick_cpu_cycle(&mut self) {
+        self.ppu.tick_cpu_cycle();
+    }
+
+    /// Current PPU position as `(scanline, dot)`.
+    pub fn ppu_position(&self) -> (u16, u16) {
+        self.ppu.position()
+    }
+
     /// Reset controllers, mapper state and the open-bus latch.
     ///
     /// Internal RAM content is preserved across a reset, matching hardware.
@@ -162,6 +175,7 @@ impl Bus {
             controller.reset();
         }
         self.mapper.reset();
+        self.ppu.reset();
     }
 
     // TODO(C2): PPU registers are implemented with the PPU chip.

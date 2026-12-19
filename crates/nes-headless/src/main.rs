@@ -1,8 +1,11 @@
 //! Headless verification tool (no UI dependencies).
 //!
 //! Loads an iNES/NES 2.0 ROM, runs the emulator core for a number of frames
-//! and optionally writes each frame as a binary PPM image. In C0 `run_frame`
-//! does not execute CPU/PPU logic yet and returns a blank frame.
+//! and optionally writes each frame as a binary PPM image. In C1 the CPU can
+//! be checked against a nestest golden log; `run_frame` still returns a blank
+//! frame until the PPU is implemented in C2.
+
+mod nestest;
 
 use std::env;
 use std::fs;
@@ -13,15 +16,21 @@ use std::process::ExitCode;
 use nes_core::{Emulator, EmulatorConfig, Frame};
 
 const USAGE: &str = "\
-Usage: nes-headless --rom <FILE> [--frames <N>] [--out <DIR>]
+Usage:
+  nes-headless --rom <FILE> [--frames <N>] [--out <DIR>]
+  nes-headless --nestest --rom <FILE> [--log <FILE>]
 
 Load an iNES/NES 2.0 ROM and run the emulator core without a window.
-In phase C0 run_frame() returns a blank frame until CPU/PPU are implemented.
+--nestest runs the CPU from $C000 and compares every instruction against a
+nestest golden log. Normal mode still returns blank frames until the PPU
+rendering path lands in C2.
 
 Options:
   --rom <FILE>    Path to an iNES/NES 2.0 (.nes) file (required)
   --frames <N>    Number of frames to run (default: 1)
   --out <DIR>     Write each frame as binary PPM (P6): frame_000000.ppm, ...
+  --nestest       Run nestest golden-log comparison (CPU only)
+  --log <FILE>    Golden log for --nestest (default: <rom>.log)
   -h, --help      Show this help
 ";
 
@@ -29,6 +38,8 @@ struct Args {
     rom: PathBuf,
     frames: u64,
     out: Option<PathBuf>,
+    nestest: bool,
+    log: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -46,6 +57,17 @@ fn run() -> Result<(), String> {
         print!("{USAGE}");
         return Ok(());
     };
+
+    if args.nestest {
+        if args.out.is_some() {
+            return Err("--out cannot be combined with --nestest".to_string());
+        }
+        let log_path = args.log.unwrap_or_else(|| args.rom.with_extension("log"));
+        return nestest::run(&args.rom, &log_path);
+    }
+    if args.log.is_some() {
+        return Err("--log requires --nestest".to_string());
+    }
 
     let rom = fs::read(&args.rom)
         .map_err(|error| format!("failed to read {}: {error}", args.rom.display()))?;
@@ -100,6 +122,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
     let mut rom = None;
     let mut frames = 1u64;
     let mut out = None;
+    let mut nestest = false;
+    let mut log = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -112,12 +136,20 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
                     .map_err(|_| format!("invalid value for --frames: {value}"))?;
             }
             "--out" => out = Some(PathBuf::from(next_value(&mut args, "--out")?)),
+            "--nestest" => nestest = true,
+            "--log" => log = Some(PathBuf::from(next_value(&mut args, "--log")?)),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
 
     let rom = rom.ok_or_else(|| "missing required --rom <FILE>".to_string())?;
-    Ok(Some(Args { rom, frames, out }))
+    Ok(Some(Args {
+        rom,
+        frames,
+        out,
+        nestest,
+        log,
+    }))
 }
 
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {

@@ -3,6 +3,7 @@
 use crate::bus::Bus;
 use crate::buttons::Buttons;
 use crate::cartridge::Cartridge;
+use crate::cpu::Cpu;
 use crate::error::{RomError, StateError};
 use crate::frame::Frame;
 use crate::region::Region;
@@ -34,6 +35,7 @@ impl Default for EmulatorConfig {
 pub struct Emulator {
     config: EmulatorConfig,
     bus: Bus,
+    cpu: Cpu,
     frame: Frame,
 }
 
@@ -41,10 +43,13 @@ impl Emulator {
     /// Parse the iNES/NES 2.0 image, build the mapper, and return an emulator.
     pub fn new(rom: &[u8], config: EmulatorConfig) -> Result<Self, RomError> {
         let cartridge = Cartridge::parse(rom)?;
-        let bus = Bus::new(cartridge)?;
+        let mut bus = Bus::new(cartridge)?;
+        let mut cpu = Cpu::new();
+        cpu.reset(&mut bus);
         Ok(Self {
             config,
             bus,
+            cpu,
             frame: Frame::new(),
         })
     }
@@ -55,13 +60,22 @@ impl Emulator {
     pub fn reset(&mut self) {
         self.bus.reset();
         self.frame.pixels_mut().fill(0);
+        self.cpu.reset(&mut self.bus);
     }
 
     /// Run one complete frame and return its 256x240 RGBA8 framebuffer.
     ///
-    /// TODO(C1/C2): execute CPU/PPU/APU until the PPU completes a frame.
+    /// C1 provides the CPU through [`Emulator::step_instruction`]; frame
+    /// timing and rendering are completed with the PPU/APU in C2/C3.
+    ///
+    /// TODO(C2): execute CPU/PPU/APU until the PPU completes a frame.
     pub fn run_frame(&mut self) -> &Frame {
         &self.frame
+    }
+
+    /// Execute exactly one CPU instruction.
+    pub fn step_instruction(&mut self) {
+        self.cpu.step(&mut self.bus);
     }
 
     /// Append all audio samples generated since the previous call.
@@ -98,6 +112,16 @@ impl Emulator {
         self.bus.cartridge()
     }
 
+    /// Read-only access to the CPU (registers, cycle count).
+    pub fn cpu(&self) -> &Cpu {
+        &self.cpu
+    }
+
+    /// Mutable CPU access, for tests and debuggers.
+    pub fn cpu_mut(&mut self) -> &mut Cpu {
+        &mut self.cpu
+    }
+
     /// Direct read-only bus access, for tests and debugging.
     pub fn bus(&self) -> &Bus {
         &self.bus
@@ -112,6 +136,7 @@ impl Emulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address::CpuAddr;
 
     fn nrom_rom(mapper: u16) -> Vec<u8> {
         let mut rom = vec![0u8; 16 + 16 * 1024];
@@ -176,5 +201,26 @@ mod tests {
         emulator.set_buttons(2, Buttons::ALL);
         emulator.reset();
         assert_eq!(emulator.run_frame().pixels().len(), Frame::BYTE_LEN);
+    }
+
+    #[test]
+    fn new_resets_cpu_and_step_instruction_executes() {
+        let mut rom = nrom_rom(0);
+        // 16 KiB PRG is mirrored at $8000-$BFFF and $C000-$FFFF, so PRG offset 0
+        // is visible at $C000. Reset vector -> $C000.
+        rom[16] = 0xA9; // LDA #$42
+        rom[17] = 0x42;
+        rom[16 + 0x3FFC] = 0x00;
+        rom[16 + 0x3FFD] = 0xC0;
+
+        let mut emulator = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+        assert_eq!(emulator.cpu().pc(), CpuAddr::new(0xC000));
+        assert_eq!(emulator.cpu().cycles(), 7);
+        assert_eq!(emulator.bus().ppu_position(), (0, 21));
+
+        emulator.step_instruction();
+        assert_eq!(emulator.cpu().a(), 0x42);
+        assert_eq!(emulator.cpu().pc(), CpuAddr::new(0xC002));
+        assert_eq!(emulator.cpu().cycles(), 9);
     }
 }

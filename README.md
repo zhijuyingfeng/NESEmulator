@@ -1,14 +1,14 @@
 # NESEmulator
 
-跨平台 NES 模拟器（Rust 核心，计划使用 SDL3 + egui 前端）。当前处于 **C0**：
-工程地基、iNES/NES 2.0 解析、NROM 映射、总线和无头验证工具已完成，
-CPU/PPU/APU 尚未实现。
+跨平台 NES 模拟器（Rust 核心，计划使用 SDL3 + egui 前端）。当前处于 **C1**：
+工程地基、iNES/NES 2.0 解析、NROM、总线、2A03 CPU 与 nestest golden-log 比对
+已完成；PPU/APU 与前端尚未实现。
 
 ## 构建与测试
 
 ```bash
 cargo test --workspace
-cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 1
+cargo run -p nes-headless -- --nestest --rom tests/roms/nestest.nes
 ```
 
 ## 测试 ROM

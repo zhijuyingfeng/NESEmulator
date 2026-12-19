@@ -27,6 +27,7 @@ pub use address::{CpuAddr, PpuAddr};
 pub use bus::Bus;
 pub use buttons::Buttons;
 pub use cartridge::{Cartridge, Header, HeaderFormat, Mirroring};
+pub use cpu::Cpu;
 pub use emulator::{Emulator, EmulatorConfig};
 pub use error::{RomError, StateError};
 pub use frame::Frame;

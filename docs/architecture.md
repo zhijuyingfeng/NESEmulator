@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：C0 已实现（基础类型、iNES/NES 2.0 解析、NROM、总线、控制器、无头工具）。
+> 状态：C1 已实现（在 C0 基础上加入 2A03 CPU、nestest 8,991 行全量比对）。
 > 范围与阶段见 [技术选型](./tech-selection.md) 和 [演进路线图](./roadmap.md)。
 
 ```text
@@ -13,7 +13,7 @@ nes-core（纯 Rust，无平台依赖）
 依赖方向固定为 `nes-core → nes-headless / nes-app → platforms/*`；核心没有窗口、
 音频设备、文件系统或 UI 依赖（`#![forbid(unsafe_code)]`）。
 
-## 核心模块（C0）
+## 核心模块（C1）
 
 | 模块 | 职责 | 状态 |
 |---|---|---|
@@ -25,11 +25,13 @@ nes-core（纯 Rust，无平台依赖）
 | `mapper` | `Mapper` trait + 工厂 | 完成（仅 NROM） |
 | `mapper::nrom` | NROM：16 KiB PRG 镜像、CHR ROM/RAM | 完成 |
 | `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄移位寄存器、mapper 路由 | 完成；PPU/APU 寄存器为占位 |
-| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | API 定型，执行逻辑在 C1–C5 填入 |
-| `cpu` / `ppu` / `apu` | 芯片实现 | 占位（C1/C2/C3） |
+| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | CPU 已接入（`step_instruction`）；`run_frame` 仍返回空帧（C2） |
+| `cpu` | 2A03：256 个 opcode、寄存器/标志、周期计数、BRK/NMI/IRQ/Reset | 完成（nestest 8,991/8,991） |
+| `ppu` | PPU 2C02 | 最小 timing stub（scanline/dot）；渲染与寄存器待 C2 |
+| `apu` | APU 2A03 | 占位（C3） |
 | `state` | 存档格式 | 占位（C5） |
 
-## 公开 API（C0）
+## 公开 API（C1）
 
 ```rust
 pub struct EmulatorConfig { pub region: Region, pub sample_rate: u32 }
@@ -37,18 +39,19 @@ pub struct EmulatorConfig { pub region: Region, pub sample_rate: u32 }
 impl Emulator {
     pub fn new(rom: &[u8], config: EmulatorConfig) -> Result<Self, RomError>;
     pub fn reset(&mut self);
-    pub fn run_frame(&mut self) -> &Frame;              // C0：返回空帧
-    pub fn drain_audio(&mut self, out: &mut Vec<f32>);  // C0：不产生采样
+    pub fn run_frame(&mut self) -> &Frame;              // C1：仍返回空帧（C2 接入 PPU）
+    pub fn step_instruction(&mut self);                // 执行一条 CPU 指令
+    pub fn drain_audio(&mut self, out: &mut Vec<f32>);  // 不产生采样（C3）
     pub fn set_buttons(&mut self, port: u8, buttons: Buttons);
-    pub fn save_state(&self) -> Vec<u8>;               // C0：空缓冲
-    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError>; // C0：NotImplemented
+    pub fn save_state(&self) -> Vec<u8>;               // 空缓冲（C5）
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError>; // NotImplemented（C5）
 }
 ```
 
-此外提供只读的 `config()` / `cartridge()` / `bus()` 与调试用 `bus_mut()`；
-前端和日志工具不直接依赖内部字段。
+此外提供只读的 `config()` / `cartridge()` / `cpu()` / `bus()`，以及调试/测试用的
+`cpu_mut()` / `bus_mut()`；前端和日志工具不直接依赖内部字段。
 
-## CPU 地址空间（C0 已实现部分）
+## CPU 地址空间（C1 已实现部分）
 
 | 范围 | 行为 |
 |---|---|
@@ -70,6 +73,22 @@ PPU 总线 `$0000-$1FFF` 经 mapper 访问 CHR 内存（NROM 已实现）；`$20
 `$4016` 的最低位控制 strobe；strobe 为高时读取总是返回 A，为低时每读一次右移
 并在高位补 1（读到 8 位后保持 1）。两个手柄共享 strobe。
 
+## CPU（C1）
+
+- 2A03（6502，无 BCD）：A/X/Y/SP/PC/P 寄存器，151 条官方指令 + 105 条
+  未文档化 opcode 全部可解码；官方与常用未文档化指令均已实现。
+- 每条指令通过 `Bus::cpu_read` / `cpu_write` 访问总线；每次总线访问、每个
+  internal/dummy 周期都调用一次 `Bus::tick_cpu_cycle`，因此 `CPU cycles × 3`
+  恰好等于 PPU dot 数（NTSC）。
+- 周期行为覆盖页面跨越、索引寻址 dummy read、RMW 的 read/write-old/write-new、
+  JSR/RTS、分支额外周期、BRK 推栈与 NMI/IRQ 向量。
+- NMI 为边沿锁存（`Cpu::request_nmi`），IRQ 为电平线（`Cpu::set_irq_line`）；
+  在指令边界检查，NMI 优先。NMI/IRQ 入口推入的 P 清 B 位，BRK/PHP 推入的 P 设 B 位。
+- Reset：7 个周期后读取 `$FFFC/$FFFD`，P=0x24，SP=0xFD。
+- 未文档化指令中 `KIL/JAM` 会把 CPU 置为 halted；其余按公开的稳定行为实现。
+- `Emulator::new` 会执行一次 CPU reset；nestest 自动化模式由无头工具把 PC 强制设为
+  `$C000`（跳过 RESET 向量）。
+
 ## 卡带与 Mapper 边界
 
 - `Cartridge` 持有解析后的 PRG、CHR（ROM 或 RAM）、trainer 与头部元数据。
@@ -89,31 +108,33 @@ PPU 总线 `$0000-$1FFF` 经 mapper 访问 CHR 内存（NROM 已实现）；`$20
 ## 无头工具
 
 ```bash
-cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 1
+cargo run -p nes-headless -- --nestest --rom tests/roms/nestest.nes
 cargo run -p nes-headless -- --rom game.nes --frames 60 --out frames/
 ```
 
-`nes-headless` 打印头部信息并运行 `run_frame`；`--out` 会把每帧写成
-`frame_000000.ppm`（P6，256×240 RGB）。测试 ROM 用 `scripts/fetch-test-roms.sh`
-下载到 `tests/roms/`（不入库）。
+普通模式打印头部信息并运行 `run_frame`；`--out` 会把每帧写成
+`frame_000000.ppm`（P6，256×240 RGB）。`--nestest` 会读取 ROM 与同名 `.log`
+（可用 `--log` 指定），从 `$C000` 开始逐行比对 PC/A/X/Y/P/SP/PPU/CYC，全部匹配
+时输出 `nestest: 8991 instructions matched`，否则打印首个差异并以非 0 退出。
+测试 ROM 用 `scripts/fetch-test-roms.sh` 下载到 `tests/roms/`（不入库）。
 
 ## 测试
 
 - 单元测试在各模块内（`#[cfg(test)]`），覆盖地址/按键/帧缓冲、iNES/NES 2.0 解析、
-  镜像与 trainer、NROM 映射、总线映射/open bus/手柄移位寄存器、API 桩行为。
+  镜像与 trainer、NROM 映射、总线映射/open bus/手柄移位寄存器、CPU 指令/标志/
+  周期/BRK/NMI/IRQ、PPU timing stub、API 桩行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
-  二进制，校验 PPM 输出与错误路径）。
+  二进制，校验 PPM 输出、nestest 匹配/不匹配与错误路径）。
 - CI 在 `.github/workflows/ci.yml`：
   - `lint`：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`；
   - `test`：Ubuntu / Windows / macOS 三平台矩阵跑 `cargo test --workspace`；
   - `targets`：`nes-core` 对 `wasm32-unknown-unknown`、`aarch64-linux-android`、
     `aarch64-unknown-linux-ohos` 做 `cargo check`（平台预检，不链接）；
   - `rom-smoke`：用 `scripts/fetch-test-roms.sh` 下载 nestest（SHA-256 校验、镜像回退），
-    再运行 `nes-headless` 做冒烟测试。
+    再运行 `nes-headless --nestest`，要求 8,991 行全部匹配。
 
 ## 下一阶段入口
 
-- C1：`cpu` 模块实现 2A03，`nes-headless` 增加 nestest golden-log 比对。
 - C2：`ppu` 模块与 `Bus` 的 PPU 寄存器/nametable/调色板接入。
 - C3：`apu` 模块与 `drain_audio`。
 - C4：更多 mapper 与 PRG RAM。

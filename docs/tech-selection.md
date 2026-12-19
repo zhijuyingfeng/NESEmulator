@@ -13,9 +13,9 @@
 | 层 | 选型 | 理由 |
 |---|---|---|
 | 模拟器核心 | 纯 Rust 库 crate（`nes-core`，MSRV 1.85），当前使用 `std`，依赖 `serde`/`postcard` | 安全、无 GC、确定性、便于单元测试；可被任意前端/平台复用（`no_std + alloc` 仍是后续可选项） |
-| 平台层 | SDL3（Rust `sdl3` 0.23，从源码静态构建；`egui-sdl3` 0.5 / egui 0.38 需要 Rust 1.95） | 同一套窗口/输入/音频/手柄/触摸代码覆盖 Win/macOS/Linux/Android/iOS/Web(Emscripten)，**并且 SDL3 上游已正式支持 HarmonyOS/OpenHarmony** |
-| UI | egui（`egui-sdl3`，glow 后端） | 纯 Rust、即时模式、支持触屏、Web 也可用；未来做 CRT shader 时再换成 SDL3 GPU / wgpu 渲染 |
-| Web | Rust → `wasm32-unknown-unknown` + `wasm-bindgen`（F2 采用，见 ADR 0002）；Emscripten/SDL3 为后备 | 复用同一份 SDL3 应用代码；如果 Emscripten 集成受阻，可退化为 `wasm32-unknown-unknown` + wasm-bindgen + web-sys 的薄 Web 壳（核心不变） |
+| 平台层 | SDL3（Rust `sdl3` 0.23，从源码静态构建；`egui-sdl3` 0.5 / egui 0.38 需要 Rust 1.95） | 同一套窗口/输入/音频/手柄/触摸代码覆盖 Win/macOS/Linux/Android/iOS，**并且 SDL3 上游已正式支持 HarmonyOS/OpenHarmony**；Web 采用 wasm-bindgen 薄壳（ADR 0002），不依赖 SDL3 |
+| UI | egui（`egui-sdl3`，glow 后端） | 纯 Rust、即时模式、支持触屏；桌面/移动共用；Web 端为 HTML/Canvas 薄壳（`web/`），不共享 UI 代码；未来做 CRT shader 时再换成 SDL3 GPU / wgpu 渲染 |
+| Web | Rust → `wasm32-unknown-unknown` + `wasm-bindgen`（F2 采用，见 ADR 0002）；Emscripten/SDL3 为后备 | 核心不变；`crates/nes-web` 导出 `WebEmulator`，`web/` 用 Canvas 2D/WebAudio/IndexedDB 薄壳；Emscripten+SDL3 的门槛（emsdk、主循环、glow 与 wasm-bindgen 目标不一致）见 ADR |
 | HarmonyOS | SDL3 官方 `openharmony-project` 壳（ArkTS host）+ OHOS NDK CMake + Rust `aarch64-unknown-linux-ohos` | 上游 SDL3 已支持 HarmonyOS 5.0.4 (API 16)+；Rust 的 OHOS target 已是 Tier 2，`rustup` 可直接装 `rust-std` |
 | 序列化 | serde + postcard（或 bincode） | 存档/回放/rewind，确定性 |
 | 测试 | nestest、blargg 系列等测试 ROM + golden master | 用测试 ROM 作为准确度规范 |
@@ -84,7 +84,7 @@ NESEmulator/
 │   ├── android/                   # Gradle + SDLActivity 工程
 │   ├── ios/                       # Xcode 工程（链接 libSDL3 + Rust 静态库）
 │   ├── harmonyos/                 # openharmony-project（ArkTS host + NDK CMake）
-│   └── web/                       # Emscripten 壳 / index.html
+│   └── web/                       # wasm-bindgen 前端（index.html/app.js/pkg）
 ├── tests/                         # 单元测试 + 测试 ROM 运行器（ROM 不入库）
 └── docs/
     ├── tech-selection.md          # 本文档
@@ -144,7 +144,7 @@ impl Emulator {
 | Android | `aarch64-linux-android`、`armv7-linux-androideabi`、`x86_64-linux-android` | `cargo-ndk` + Gradle + SDL3 的 SDLActivity 模板 | ROM 导入用 SAF；商店上架时用用户自选文件 |
 | iOS | `aarch64-apple-ios`（+ 模拟器 target） | Rust 静态库 + Xcode 工程，链接 SDL3 静态库 | **需要 Mac + 签名**；文件导入走 Files/UTI；支持 MFi 手柄 |
 | 打包 | Linux deb/AppImage、Windows zip + Inno Setup、macOS .app/dmg（可选签名/公证） | 脚本在 `scripts/package-*`；CI tag `v*` 发布 | 见 [f1-desktop.md](./f1-desktop.md) |
-| Web | `wasm32-unknown-emscripten` | Emscripten + SDL3 Emscripten 端口，`-sUSE_SDL=3` 或自行编译 SDL3 | 单线程即可（核心不需要线程，避免 COOP/COEP）；ROM 通过 `<input type=file>`；存档写 IndexedDB/IDBFS；音频需用户手势解锁 |
+| Web | `wasm32-unknown-unknown` | `wasm-bindgen` 导出 `WebEmulator`，前端 JS 薄壳（Canvas 2D/WebAudio/IndexedDB）；见 ADR 0002 | 单线程即可（核心不需要线程，避免 COOP/COEP）；ROM 通过 `<input type=file>`；存档写 IndexedDB；音频需用户手势解锁；CI 用 Playwright 冒烟 Chromium/Firefox/WebKit |
 | HarmonyOS | `aarch64-unknown-linux-ohos`（另有 armv7 / x86_64） | SDL3 `openharmony-project`：ArkTS host + hvigor + OHOS NDK CMake，Rust 编译成 aarch64 静态库/C 库，由 `libmain.so` 链接 | 需要 DevEco Studio（仅 Windows/macOS）处理签名证书；当前 SDL3 鸿蒙后端**无手柄/文件对话框**，先用触屏 + ArkTS 文件选择器（NAPI）；AppGallery 上架需华为开发者账号 |
 
 **关于“考虑鸿蒙但最低优先级”的正确做法**：
@@ -170,7 +170,7 @@ GitHub Actions（或自建）矩阵：
 | iOS/macOS 必须在 Mac 上构建签名 | 当前 Pi 无法出 Apple 包 | 买/借 Mac，或用 GitHub Actions macOS runner；尽早做 iOS 模拟器验证 |
 | Windows MSVC 交叉编译环境 | 构建麻烦 | 优先用 Windows runner/虚拟机；`cargo-xwin` 作为备选 |
 | 音频延迟/卡顿 | 体验差 | SPSC 环形缓冲 + 音频驱动节拍 + 动态速率控制；在真机（尤其 Android 低端机、鸿蒙）实测 |
-| Web 性能与体积 | 体验/加载慢 | 核心无 `std` 依赖、LTO + `wasm-opt`；单线程 wasm 已足够 NES；Emscripten 集成不顺时切 wasm-bindgen 薄壳 |
+| Web 性能与体积 | 体验/加载慢 | LTO + `wasm-opt -O3`（约 121 KB wasm）；单线程 wasm 已足够 NES（Pi 4 上约 10–12 ms/帧）；必要时切 Emscripten/SDL3 或加 WebGL 渲染 |
 | 准确度实现拖垮进度 | 长期做不完 | 明确准确度目标（建议先对标“能正常跑大多数商业游戏 + 通过 nestest/blargg”），用测试 ROM 做门槛；Mapper 按优先级增量做 |
 | ROM/版权 | 上架风险 | 不内置任何 ROM；只提供导入；文档与商店描述强调用户自备合法 ROM |
 | Rust 版本迭代/OHOS 目标回归 | 构建中断 | 在 `Cargo.toml` 固定 `rust-version = "1.85"`；CI 使用 stable 并加 OHOS target 编译检查（尚未引入 `rust-toolchain.toml`） |

@@ -340,6 +340,7 @@ jobs:
       - package-linux
       - package-windows
       - package-macos
+      - web
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -349,6 +350,14 @@ jobs:
           pattern: '*-packages'
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: web-app
+          path: dist/web
+      - name: Package web build
+        run: |
+          cd dist
+          zip -qr "NES-Emulator-${GITHUB_REF_NAME#v}-web.zip" web
       - name: Checksums
         run: |
           cd dist

@@ -523,6 +523,17 @@ mod tests {
         let mut loaded = Emulator::new(&nrom_rom(0), config).unwrap();
         loaded.load_state(&state).unwrap();
         assert_eq!(loaded.config().sample_rate, 1);
+
+        let huge = EmulatorConfig {
+            region: Region::Ntsc,
+            sample_rate: u32::MAX,
+        };
+        let clamped = Emulator::new(&nrom_rom(0), huge).unwrap();
+        assert_eq!(clamped.config().sample_rate, crate::apu::MAX_SAMPLE_RATE);
+        let state = clamped.save_state();
+        let mut loaded = Emulator::new(&nrom_rom(0), huge).unwrap();
+        loaded.load_state(&state).unwrap();
+        assert_eq!(loaded.config().sample_rate, crate::apu::MAX_SAMPLE_RATE);
     }
 
     #[test]

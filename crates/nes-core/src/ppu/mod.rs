@@ -240,9 +240,10 @@ impl Ppu {
         // `(dot - 1) % 8` is 0 or 4 (background fetches, sprite fetches and
         // the end of the fetch window at dot 337). While rendering is off, v
         // can change on any dot via $2006/$2007, so evaluate every dot.
-        let a12 = if rendering_enabled {
+        let active_rendering = self.scanline < 240 || self.scanline == self.pre_render_scanline();
+        let a12 = if rendering_enabled && active_rendering {
             let phase = self.dot.wrapping_sub(1) & 7;
-            if phase == 0 || phase == 4 {
+            if phase == 0 || phase == 4 || self.dot == 0 {
                 self.a12_level()
             } else {
                 self.a12

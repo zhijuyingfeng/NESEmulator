@@ -422,3 +422,27 @@ fn pulse_and_noise_timer_intervals_match_their_tables() {
     }
     assert_eq!(apu.dmc.bits_remaining, 6); // two bits after 5 CPU cycles
 }
+
+#[test]
+fn direct_apu_deserialization_rebuilds_derived_fields() {
+    let mut apu = Apu::new(10_000, 1_000);
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+    let bytes = postcard::to_allocvec(&apu).expect("serialize apu");
+    let mut loaded: Apu = postcard::from_bytes(&bytes).expect("deserialize apu directly");
+    for _ in 0..40_000 {
+        loaded.tick_cpu_cycle();
+    }
+    assert!(loaded.buffered_samples() > 0);
+    assert!(
+        loaded.buffered_samples() <= 2000,
+        "cap not rebuilt after direct deserialization: {}",
+        loaded.buffered_samples()
+    );
+    assert!(
+        loaded.buffer.iter().any(|&sample| sample != 0.0),
+        "filter coefficients not rebuilt after direct deserialization"
+    );
+}

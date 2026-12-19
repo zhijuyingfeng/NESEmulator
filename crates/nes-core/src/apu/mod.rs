@@ -604,6 +604,7 @@ impl FrameCounter {
 
 /// Ricoh 2A03 audio processing unit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "ApuState")]
 pub struct Apu {
     cpu_clock_hz: u32,
     sample_rate: u32,
@@ -627,12 +628,61 @@ pub struct Apu {
     max_buffer_samples: usize,
 }
 
+/// Serialized field set of [`Apu`] (without the derived fields).
+///
+/// Deserialization goes through this shadow type so the precomputed filter
+/// coefficients and buffer cap are rebuilt for any `Apu` loaded directly,
+/// not only through `Emulator::load_state`.
+#[derive(Debug, Deserialize)]
+struct ApuState {
+    cpu_clock_hz: u32,
+    sample_rate: u32,
+    sample_accumulator: u64,
+    half_cycle_parity: bool,
+    pulse1: Pulse,
+    pulse2: Pulse,
+    triangle: Triangle,
+    noise: Noise,
+    dmc: Dmc,
+    frame_counter: FrameCounter,
+    buffer: Vec<f32>,
+    hp_prev_input: f32,
+    hp_prev_output: f32,
+    lp_output: f32,
+}
+
+impl From<ApuState> for Apu {
+    fn from(state: ApuState) -> Self {
+        let mut apu = Self {
+            cpu_clock_hz: state.cpu_clock_hz,
+            sample_rate: state.sample_rate.clamp(1, MAX_SAMPLE_RATE),
+            sample_accumulator: state.sample_accumulator,
+            half_cycle_parity: state.half_cycle_parity,
+            pulse1: state.pulse1,
+            pulse2: state.pulse2,
+            triangle: state.triangle,
+            noise: state.noise,
+            dmc: state.dmc,
+            frame_counter: state.frame_counter,
+            buffer: state.buffer,
+            hp_prev_input: state.hp_prev_input,
+            hp_prev_output: state.hp_prev_output,
+            lp_output: state.lp_output,
+            hp_alpha: 0.0,
+            lp_beta: 0.0,
+            max_buffer_samples: 0,
+        };
+        apu.refresh_derived();
+        apu
+    }
+}
+
 impl Apu {
     /// Create an APU with the given CPU clock and output sample rate.
     pub fn new(cpu_clock_hz: u32, sample_rate: u32) -> Self {
         let mut apu = Self {
             cpu_clock_hz: cpu_clock_hz.max(1),
-            sample_rate: sample_rate.max(1),
+            sample_rate: sample_rate.clamp(1, MAX_SAMPLE_RATE),
             sample_accumulator: 0,
             half_cycle_parity: false,
             pulse1: Pulse::new(true),

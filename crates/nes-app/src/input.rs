@@ -1,10 +1,11 @@
 //! Player input: keyboard mappings (via egui) and SDL3 gamepads/joysticks.
 //!
-//! The frontend translates physical input into a [`Buttons`] bitmask for
-//! controller port 0 each frame. Recognised SDL gamepads use the configured
-//! button map; their left stick also drives the D-pad. Controllers SDL does
-//! not recognise as gamepads fall back to a raw joystick layout (common
-//! Xbox/PlayStation button and hat indices).
+//! The frontend translates physical input into [`Buttons`] bitmasks for both
+//! NES controller ports each frame: keyboard and the first controller drive
+//! port 0, the second controller drives port 1. Recognised SDL gamepads use
+//! the configured button map; their left stick also drives the D-pad.
+//! Controllers SDL does not recognise as gamepads fall back to a raw joystick
+//! layout (common Xbox/PlayStation button and hat indices).
 
 use egui_sdl3::egui;
 use nes_core::Buttons;

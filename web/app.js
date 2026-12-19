@@ -88,6 +88,11 @@ const state = {
   touchBits: 0,
   // Per NES controller port: [player 1, player 2].
   gamepadBits: [0, 0],
+  // Stable player assignment: port -> Gamepad.index (null when empty).
+  // Assignments only change when a pad disconnects, so player 2 does not
+  // become player 1 when player 1 unplugs a controller.
+  gamepadAssignments: [null, null],
+  portBits: [0, 0],
   emulatedFrames: 0,
   uiFrames: 0,
   lastFrameMs: 0,
@@ -447,23 +452,38 @@ function padBits(pad) {
 
 function pollGamepad() {
   // The first connected pad drives controller port 0, the second port 1.
-  const bits = [0, 0];
+  // A pad keeps its player port while it stays connected; a port is only
+  // freed when its pad disappears.
+  let pads = [];
   if (navigator.getGamepads) {
-    let pads;
     try {
       pads = navigator.getGamepads();
     } catch {
       pads = [];
     }
-    let slot = 0;
-    for (const pad of pads) {
-      if (!pad || !pad.connected) continue;
-      bits[slot] = padBits(pad);
-      slot++;
-      if (slot >= bits.length) break;
+  }
+  const connected = new Map();
+  for (const pad of pads) {
+    if (pad && pad.connected) connected.set(pad.index, pad);
+  }
+  for (let slot = 0; slot < state.gamepadAssignments.length; slot++) {
+    const index = state.gamepadAssignments[slot];
+    if (index !== null && !connected.has(index)) {
+      state.gamepadAssignments[slot] = null;
     }
   }
-  state.gamepadBits = bits;
+  for (let slot = 0; slot < state.gamepadAssignments.length; slot++) {
+    if (state.gamepadAssignments[slot] !== null) continue;
+    for (const index of connected.keys()) {
+      if (state.gamepadAssignments.includes(index)) continue;
+      state.gamepadAssignments[slot] = index;
+      break;
+    }
+  }
+  state.gamepadBits = state.gamepadAssignments.map((index) => {
+    const pad = index === null ? null : connected.get(index);
+    return pad ? padBits(pad) : 0;
+  });
 }
 
 function currentButtons() {
@@ -473,8 +493,11 @@ function currentButtons() {
 
 function applyButtons() {
   if (!state.emulator) return;
-  state.emulator.set_buttons(0, currentButtons());
-  state.emulator.set_buttons(1, state.gamepadBits[1] || 0);
+  const port0 = currentButtons();
+  const port1 = state.gamepadBits[1] || 0;
+  state.portBits = [port0, port1];
+  state.emulator.set_buttons(0, port0);
+  state.emulator.set_buttons(1, port1);
 }
 
 // ------------------------------------------------------------- ROM & slots
@@ -1013,6 +1036,12 @@ async function main() {
     },
     get gamepadBits() {
       return state.gamepadBits.slice();
+    },
+    get gamepadAssignments() {
+      return state.gamepadAssignments.slice();
+    },
+    get portBits() {
+      return state.portBits.slice();
     },
     get keyboardBits() {
       return keyboardBits();

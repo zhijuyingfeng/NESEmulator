@@ -1,7 +1,7 @@
 # NESEmulator
 
 跨平台 NES 模拟器（Rust 核心 + SDL3/egui 前端）。核心 **C0–C5** 已完成，
-core API 保持兼容（0.2.0 仅新增加性音频采样率切换 API）：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU、
+core API 保持兼容（0.2.0 仅新增加性音频采样率切换 API；0.3.0 只改输入/前端）：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU、
 2C02 PPU、APU 2A03、区域调度（NTSC/PAL/Dendy）、完整版本化存档/读档与帧循环。
 **F0 桌面前端 MVP** 已实现（`crates/nes-app`，SDL3 窗口/输入/音频 + egui UI，
 打开 ROM、暂停、重置、全屏、缩放、音量、键位/手柄映射、存档/读档、设置持久化）。

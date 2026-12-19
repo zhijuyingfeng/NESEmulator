@@ -90,7 +90,7 @@ NES_WEB_URL=http://127.0.0.1:8099/ NES_ROM=$PWD/../../tests/roms/nestest.nes \
 覆盖：通过真实 “Open ROM” 控件的文件选择加载 nestest、打开后焦点释放且键盘/手柄
 输入生效、渲染出非黑帧、mapper 信息、暂停/恢复、Tab 不被当作游戏键且能移动焦点、
 用界面存档按钮保存后 `step(30)` 与读档后再 `step(30)` 的帧哈希一致、界面读档按钮、
-触屏按键位、双 Gamepad 端口映射、音频解锁与采样产生、320/360/430 px 竖屏下触屏控件
+触屏按键位、双 Gamepad 端口映射与断开/重连后的玩家稳定性、音频解锁与采样产生、320/360/430 px 竖屏下触屏控件
 不被裁切、全屏时触屏控件仍在、NTSC/PAL 帧率切换、刷新后最近 ROM/区域/存档槽恢复、
 跨采样率读档（状态为 48 kHz、AudioContext 为 44.1 kHz 时核心改用 44.1 kHz）、无
 console/page 错误。CI 的 `web` job 运行同一脚本（Chromium/Firefox/WebKit），且不再

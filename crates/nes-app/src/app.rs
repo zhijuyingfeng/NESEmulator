@@ -1002,7 +1002,9 @@ impl NesApp {
                 ui.label("System Settings -> Privacy & Security -> Input Monitoring.");
             }
         }
-        ui.label("Gamepad buttons (both controllers use this mapping)");
+        ui.label(
+            "Gamepad buttons (shared by both players; raw joystick fallback uses a fixed layout)",
+        );
         egui::Grid::new("gamepad-bindings")
             .num_columns(2)
             .show(ui, |ui| {

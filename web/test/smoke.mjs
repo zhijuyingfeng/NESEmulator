@@ -236,9 +236,11 @@ async function runBrowser(name) {
   }
   await page.uncheck('#touch-toggle');
 
-  // 8. Gamepad API mapping: two pads drive ports 0 and 1.
+  // 8. Gamepad API mapping: two pads drive ports 0 and 1, and the player
+  //    assignment survives the other pad disconnecting.
   await page.evaluate(() => {
-    const pad = (pressedIndex) => ({
+    const pad = (index, pressedIndex) => ({
+      index,
       connected: true,
       mapping: 'standard',
       buttons: Array.from({ length: 16 }, (_, i) => ({
@@ -247,12 +249,40 @@ async function runBrowser(name) {
       })),
       axes: [0, 0, 0, 0],
     });
-    navigator.getGamepads = () => [pad(0), pad(1)];
+    window.__fakePads = { pad0: pad(0, 0), pad1: pad(1, 1) };
+    navigator.getGamepads = () => [window.__fakePads.pad0, window.__fakePads.pad1];
   });
   await page.waitForTimeout(150);
   const padBits = await page.evaluate(() => window.__nes.gamepadBits.slice());
+  const bothPorts = await page.evaluate(() => window.__nes.portBits.slice());
   check((padBits[0] & 0x01) === 0x01 && (padBits[1] & 0x02) === 0x02,
     `two gamepads map to ports 0/1 (${padBits.join(', ')})`);
+  check((bothPorts[0] & 0x01) === 0x01 && (bothPorts[1] & 0x02) === 0x02,
+    `emulator receives both gamepad ports (${bothPorts.join(', ')})`);
+  // Player 1 unplugs: player 2 must stay on port 1.
+  await page.evaluate(() => {
+    navigator.getGamepads = () => [null, window.__fakePads.pad1];
+  });
+  await page.waitForTimeout(150);
+  const afterUnplug = await page.evaluate(() => ({
+    ports: window.__nes.portBits.slice(),
+    assignments: window.__nes.gamepadAssignments.slice(),
+  }));
+  check((afterUnplug.ports[0] & 0x01) === 0 && (afterUnplug.ports[1] & 0x02) === 0x02 &&
+    afterUnplug.assignments[0] === null && afterUnplug.assignments[1] === 1,
+    `player 2 keeps port 1 when player 1 disconnects (${JSON.stringify(afterUnplug)})`);
+  // Player 1 reconnects: roles are restored.
+  await page.evaluate(() => {
+    navigator.getGamepads = () => [window.__fakePads.pad0, window.__fakePads.pad1];
+  });
+  await page.waitForTimeout(150);
+  const afterReplug = await page.evaluate(() => ({
+    ports: window.__nes.portBits.slice(),
+    assignments: window.__nes.gamepadAssignments.slice(),
+  }));
+  check((afterReplug.ports[0] & 0x01) === 0x01 && (afterReplug.ports[1] & 0x02) === 0x02 &&
+    afterReplug.assignments[0] === 0 && afterReplug.assignments[1] === 1,
+    `player 1 returns to port 0 on reconnect (${JSON.stringify(afterReplug)})`);
   await page.evaluate(() => {
     navigator.getGamepads = () => [];
   });

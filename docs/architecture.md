@@ -132,8 +132,9 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   三角（32 级序列、linear counter、length）、噪声（15-bit LFSR、模式位、period 表）、
   DMC（rate 表、sample address/length、loop、IRQ、sample buffer、DMA 请求）。
 - 时序：脉冲 timer 每 2 个 CPU cycle 时钟；三角/噪声/DMC 每 CPU cycle 时钟；
-  frame counter 在 CPU cycle 上产生 quarter/half 事件（4-step 模式在 29829 周期置
-  frame IRQ；5-step 模式无 IRQ）；`$4017` 写 $80/$C0 立即产生 quarter/half 事件。
+  frame counter 在 CPU cycle 上产生 quarter/half 事件（4-step 模式在 29828 周期置
+  frame IRQ，29829 周期产生 half 事件；5-step 模式无 IRQ）；`$4017` 写 $80/$C0
+  立即产生 quarter/half 事件。
 - 采样：按 `EmulatorConfig.region` 的 CPU 时钟与 `sample_rate` 用整数累加器生成
   f32 采样，经 90 Hz 高通与 14 kHz 低通后进入音频缓冲；`drain_audio` 追加并清空。
 - DMC DMA：APU 空闲时在指令边界发出 4 周期 DMA 近似（两次 idle、一次读取、一次
@@ -148,7 +149,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - `Emulator::reset` 目前把 APU 完全重初始化为上电状态；硬件 reset 会保留部分 APU
   状态（如 `$4017` 模式/上次写入值），`apu_reset` 记录到差异。
 - DMC DMA 只在指令边界服务，未实现指令中途抢占、精确 halt/alignment 周期与
-  DMC/OAM DMA 竞争；`$4011` direct load 和 DMC 输出保持是近似实现。
+  DMC/OAM DMA 竞争；DMC 输出已实现 7-bit delta counter（±2、越界保持），DMA
+  load/reload 时序仍为近似。
 - 三角/噪声/DMC 的 timer 采用“重载 period 值”的简单计数，未做逐周期 jitter
   修正；DMC 与非线性和混音表为常用公式实现。
 

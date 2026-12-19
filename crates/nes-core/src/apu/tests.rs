@@ -73,7 +73,7 @@ fn length_counters_are_clocked_by_half_frame_events() {
 fn frame_irq_four_step_mode_and_status_read_clear() {
     let mut apu = test_apu();
     apu.write_register(0x4017, 0x00);
-    for _ in 0..29829 {
+    for _ in 0..29828 {
         apu.tick_cpu_cycle();
     }
     assert!(apu.irq_line());
@@ -124,6 +124,35 @@ fn pulse_envelope_and_sweep_fields_affect_output() {
     let before = apu.pulse1.timer_period;
     apu.pulse1.clock_half();
     assert!(apu.pulse1.timer_period < before);
+}
+
+#[test]
+fn envelope_loop_reloads_decay_and_sweep_shift_zero_is_not_muted() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0x20); // loop flag, constant off, period 0
+    apu.write_register(0x4003, 0x08);
+    for _ in 0..17 {
+        apu.pulse1.clock_quarter();
+    }
+    assert!(apu.pulse1.envelope.decay > 0);
+
+    apu.write_register(0x4015, 0x08);
+    apu.write_register(0x400C, 0x20);
+    apu.write_register(0x400F, 0x08);
+    for _ in 0..17 {
+        apu.noise.clock_quarter();
+    }
+    assert!(apu.noise.envelope.decay > 0);
+
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x20);
+    apu.write_register(0x4003, 0x08);
+    apu.write_register(0x4001, 0x08); // negate, shift 0, sweep off
+    assert!(!apu.pulse1.sweep_muted());
+    apu.write_register(0x4001, 0x88);
+    assert!(!apu.pulse1.sweep_muted());
 }
 
 #[test]
@@ -185,6 +214,17 @@ fn dmc_requests_dma_and_clears_status_on_4015_write() {
     assert_ne!(apu.read_status() & 0x80, 0);
     assert!(apu.irq_line()); // reading $4015 does not clear the DMC IRQ
     apu.write_register(0x4015, 0x10);
+    assert!(!apu.irq_line());
+
+    // Clearing IRQ enable in $4010 also clears the DMC IRQ flag.
+    apu.write_register(0x4010, 0x8F);
+    apu.write_register(0x4013, 0x00);
+    apu.write_register(0x4015, 0x10);
+    apu.tick_cpu_cycle();
+    assert_eq!(apu.take_dma_request(), Some(0xC000));
+    apu.dmc_dma_write(0x00);
+    assert!(apu.irq_line());
+    apu.write_register(0x4010, 0x0F);
     assert!(!apu.irq_line());
 }
 
@@ -274,4 +314,66 @@ fn audio_generation_is_deterministic() {
     let second = render();
     assert!(!first.is_empty());
     assert_eq!(first, second);
+}
+
+#[test]
+fn pulse_trigger_resets_duty_phase_and_dmc_uses_delta_counter() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+    apu.tick_cpu_cycle();
+    assert_eq!(apu.pulse1.duty_step, 1);
+    apu.write_register(0x4003, 0x08);
+    assert_eq!(apu.pulse1.duty_step, 0);
+    apu.write_register(0x4001, 0x00); // sweep reload flag set by $4001 write
+    apu.pulse1.clock_half();
+    assert!(!apu.pulse1.sweep_reload);
+    apu.write_register(0x4003, 0x08);
+    assert!(!apu.pulse1.sweep_reload);
+
+    apu.write_register(0x4011, 0x40); // DMC direct load -> 64
+    assert_eq!(apu.dmc.output_level, 64);
+    apu.dmc.sample_buffer = Some(0xFF);
+    apu.dmc.clock_output(); // loads 8 one-bits, clocks the first -> +2
+    assert_eq!(apu.dmc.output_level, 66);
+    for _ in 0..7 {
+        apu.dmc.clock_output();
+    }
+    assert_eq!(apu.dmc.output_level, 80);
+
+    apu.dmc.sample_buffer = Some(0x00);
+    apu.dmc.clock_output(); // loads 8 zero bits, clocks the first -> -2
+    assert_eq!(apu.dmc.output_level, 78);
+    for _ in 0..7 {
+        apu.dmc.clock_output();
+    }
+    assert_eq!(apu.dmc.output_level, 64);
+
+    apu.write_register(0x4011, 0x7F);
+    apu.dmc.sample_buffer = Some(0xFF);
+    for _ in 0..8 {
+        apu.dmc.clock_output();
+    }
+    assert_eq!(apu.dmc.output_level, 127);
+    for _ in 0..8 {
+        apu.dmc.sample_buffer = Some(0x00);
+        for _ in 0..8 {
+            apu.dmc.clock_output();
+        }
+    }
+    assert_eq!(apu.dmc.output_level, 1);
+
+    // A step that would leave 0..=127 is ignored (no clamp).
+    apu.dmc.bits_remaining = 0;
+    apu.dmc.output_level = 126;
+    apu.dmc.sample_buffer = Some(0xFF);
+    apu.dmc.clock_output();
+    assert_eq!(apu.dmc.output_level, 126);
+    apu.dmc.bits_remaining = 0;
+    apu.dmc.output_level = 1;
+    apu.dmc.sample_buffer = Some(0x00);
+    apu.dmc.clock_output();
+    assert_eq!(apu.dmc.output_level, 1);
 }

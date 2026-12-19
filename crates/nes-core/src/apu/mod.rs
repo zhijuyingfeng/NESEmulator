@@ -44,7 +44,7 @@ impl Envelope {
         }
     }
 
-    fn clock(&mut self, period: u8) {
+    fn clock(&mut self, period: u8, loop_flag: bool) {
         if self.start {
             self.start = false;
             self.decay = 15;
@@ -52,6 +52,8 @@ impl Envelope {
         } else if self.divider == 0 {
             if self.decay > 0 {
                 self.decay -= 1;
+            } else if loop_flag {
+                self.decay = 15;
             }
             self.divider = period;
         } else {
@@ -112,7 +114,7 @@ impl Pulse {
     fn write_timer_high(&mut self, value: u8) {
         self.timer_period = (self.timer_period & 0x00FF) | (u16::from(value & 0x07) << 8);
         self.envelope.start = true;
-        self.sweep_reload = true;
+        self.duty_step = 0;
         if self.enabled && self.length == 0 {
             self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
         }
@@ -129,13 +131,15 @@ impl Pulse {
         if self.timer > 0 {
             self.timer -= 1;
         } else {
-            self.timer = self.timer_period;
+            // Noise table entries are already full CPU-cycle periods.
+            self.timer = self.timer_period.saturating_sub(1);
             self.duty_step = (self.duty_step + 1) & 0x07;
         }
     }
 
     fn clock_quarter(&mut self) {
-        self.envelope.clock(self.control & 0x0F);
+        self.envelope
+            .clock(self.control & 0x0F, self.control & 0x20 != 0);
     }
 
     fn clock_half(&mut self) {
@@ -169,13 +173,12 @@ impl Pulse {
             return true;
         }
         let shift = self.sweep & 0x07;
-        let change = self.timer_period >> shift;
+        let period = i32::from(self.timer_period);
+        let change = period >> shift;
         let target = if self.sweep & 0x08 != 0 {
-            self.timer_period
-                .wrapping_sub(change)
-                .wrapping_sub(u16::from(self.is_first))
+            period - change - i32::from(self.is_first)
         } else {
-            self.timer_period.wrapping_add(change)
+            period + change
         };
         target > 0x07FF
     }
@@ -343,7 +346,8 @@ impl Noise {
     }
 
     fn clock_quarter(&mut self) {
-        self.envelope.clock(self.control & 0x0F);
+        self.envelope
+            .clock(self.control & 0x0F, self.control & 0x20 != 0);
     }
 
     fn clock_half(&mut self) {
@@ -412,6 +416,9 @@ impl Dmc {
 
     fn write_rate(&mut self, value: u8) {
         self.irq_enable = value & 0x80 != 0;
+        if !self.irq_enable {
+            self.irq_flag = false;
+        }
         self.loop_flag = value & 0x40 != 0;
         self.timer_period = DMC_RATES[usize::from(value & 0x0F)];
     }
@@ -443,7 +450,7 @@ impl Dmc {
         if self.timer > 0 {
             self.timer -= 1;
         } else {
-            self.timer = self.timer_period;
+            self.timer = self.timer_period.saturating_sub(1);
             self.clock_output();
         }
     }
@@ -460,7 +467,15 @@ impl Dmc {
         let bit = self.shift_register & 1;
         self.shift_register >>= 1;
         self.bits_remaining -= 1;
-        self.output_level = if bit != 0 { 127 } else { 0 };
+        // The DMC output unit is a 7-bit delta counter; each sample bit moves
+        // the level by two, but a step that would leave 0..=127 is ignored.
+        if bit != 0 {
+            if self.output_level <= 125 {
+                self.output_level += 2;
+            }
+        } else if self.output_level >= 2 {
+            self.output_level -= 2;
+        }
     }
 
     fn request_dma(&mut self) {
@@ -548,12 +563,13 @@ impl FrameCounter {
                 7457 => (true, false),
                 14913 => (true, true),
                 22371 => (true, false),
-                29829 => {
+                29828 => {
                     if !self.inhibit {
                         self.irq = true;
                     }
-                    (true, true)
+                    (false, false)
                 }
+                29829 => (true, true),
                 29830 => {
                     self.cycles = 0;
                     (false, false)

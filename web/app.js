@@ -630,10 +630,13 @@ function bindEvents() {
     dom.volumeValue.textContent = `${Math.round(state.settings.volume * 100)}%`;
     saveSettings();
   });
+  // Release keyboard focus after a slider drag so arrow keys reach the game.
+  dom.volume.addEventListener('change', () => dom.volume.blur());
 
   dom.region.addEventListener('change', () => {
     state.settings.region = dom.region.value;
     saveSettings();
+    dom.region.blur();
     if (state.romBytes) {
       loadRom(state.romBytes, state.romName);
     }
@@ -643,6 +646,7 @@ function bindEvents() {
     state.settings.touch = dom.touchToggle.checked;
     dom.touchControls.classList.toggle('hidden', !state.settings.touch);
     saveSettings();
+    dom.touchToggle.blur();
   });
 
   // Keyboard input.

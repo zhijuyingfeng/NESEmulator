@@ -52,7 +52,8 @@ crates/nes-core (reused; adds Emulator::set_audio_sample_rate)
 
 前置：Rust `wasm32-unknown-unknown` target、`wasm-bindgen` CLI 0.2.130（与
 `crates/nes-web/Cargo.toml` 中固定为 `=0.2.130` 的 crate 版本一致；脚本会校验 CLI
-版本）、可选 `wasm-opt`（binaryen 134）。
+版本）、`python3`（脚本用它解析路径，`serve-web.sh` 也用它起服务）、可选
+`wasm-opt`（binaryen 134）。
 
 ```bash
 rustup target add wasm32-unknown-unknown

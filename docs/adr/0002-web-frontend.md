@@ -30,7 +30,7 @@ Emscripten 端口，复用桌面的 `nes-app`（SDL3 窗口/输入/音频 + egui
 
 ## 决策
 
-采用退化方案：**核心不变，新增 `crates/nes-web`（`wasm-bindgen` 导出）+
+采用退化方案：**核心复用（F2 仅新增 `Emulator::set_audio_sample_rate` 加性 API），新增 `crates/nes-web`（`wasm-bindgen` 导出）+
 `web/` 下的 JavaScript/DOM 薄壳**，不引入 SDL3、egui 或 Emscripten：
 
 - `crates/nes-web` 是 `cdylib + rlib`，只依赖 `nes-core` 与 `wasm-bindgen`；
@@ -68,7 +68,7 @@ Emscripten 端口，复用桌面的 `nes-app`（SDL3 窗口/输入/音频 + egui
 ## 代价与后续
 
 - Web 端不使用 egui，UI 与桌面不共享代码（仅共享核心与存档格式）；这符合
-  “平台层可不同、核心不变”的原则，但两套 UI 需要分别维护。
+  “平台层可不同、核心复用”的原则，但两套 UI 需要分别维护。
 - 键盘映射固定（与桌面默认一致），Web 暂不提供键位重绑定与设置页面里的手柄映射。
 - 浏览器兼容性依赖 Canvas 2D + AudioWorklet + IndexedDB + Gamepad API，以及 wasm
   的 reference-types/bulk-memory 与 CSS `aspect-ratio`：因此是 **Safari/iOS 15+、

@@ -14,7 +14,9 @@
 - 画面：Canvas 2D，256×240 原始分辨率最近邻放大，全屏按钮。
 - 输入：键盘（方向键/WASD = D-pad，Z = A，X = B，Enter = Start，右 Shift = Select；
   不拦截 Tab，键盘用户仍可用 Tab 在控件间切换焦点）、Gamepad API（标准映射：
-  A/Cross、B/Circle、Back/Share、Start/Options、D-pad、左摇杆 50% 死区）、触屏
+  A/Cross、B/Circle、Back/Share、Start/Options、D-pad、左摇杆 50% 死区；前两个已
+  连接的手柄分别驱动端口 0/1，键盘/触屏属于玩家 1，玩家分配在连接期间保持稳定，
+  一个手柄断开不会把另一个手柄换到玩家 1，重新连接后回到原端口）、触屏
   虚拟按键（触屏设备默认显示，可开关）。打开 ROM、点击按钮/滑条/下拉框后焦点会
   释放回页面，游戏按键立即可用。
 - 音频：`AudioWorklet`（单声道 f32，音量在发往 worklet 前缩放）；首次点击/触摸/

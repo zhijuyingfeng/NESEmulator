@@ -454,14 +454,16 @@ function pollGamepad() {
   // The first connected pad drives controller port 0, the second port 1.
   // A pad keeps its player port while it stays connected; a port is only
   // freed when its pad disappears.
-  let pads = [];
-  if (navigator.getGamepads) {
-    try {
-      pads = navigator.getGamepads();
-    } catch {
-      pads = [];
-    }
+  if (!navigator.getGamepads) return;
+  let pads;
+  try {
+    pads = navigator.getGamepads();
+  } catch {
+    // A transient API error must not look like every pad disconnected and
+    // reshuffle the player assignments.
+    return;
   }
+  if (!pads) return;
   const connected = new Map();
   for (const pad of pads) {
     if (pad && pad.connected) connected.set(pad.index, pad);

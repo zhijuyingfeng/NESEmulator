@@ -7,6 +7,8 @@ Usage:
 Exits non-zero when an imported DLL is neither a known Windows system DLL
 (api-ms-win-*, ext-ms-win-*, and the usual kernel/user/shell/COM DLLs) nor
 found in the directory given by --shipped (for app-local runtime DLLs).
+The SYSTEM_DLLS allowlist is maintained by hand; add new inbox DLLs here if a
+future SDL3 or toolchain update starts importing them.
 """
 
 from __future__ import annotations

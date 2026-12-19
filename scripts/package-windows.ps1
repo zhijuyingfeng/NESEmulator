@@ -4,6 +4,9 @@
 #
 # Usage:
 #   pwsh scripts/package-windows.ps1 [-Version 0.1.0] [-OutDir dist\windows] [-SkipBuild] [-RequireInstaller]
+#
+# Requires Python 3 (used by scripts/check-pe-imports.py) and, for the
+# installer, Inno Setup 6.3+ (ISCC.exe on PATH or in the default location).
 param(
     [string]$Version = "",
     [string]$OutDir = "",
@@ -21,7 +24,10 @@ if (-not $Version) {
     $Version = $line.Matches[0].Groups[1].Value
 }
 if (-not $OutDir) { $OutDir = Join-Path $Root "dist\windows" }
-$OutDir = [System.IO.Path]::GetFullPath($OutDir, (Get-Location).Path)
+if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
+    $OutDir = Join-Path (Get-Location).Path $OutDir
+}
+$OutDir = [System.IO.Path]::GetFullPath($OutDir)
 
 if (-not $SkipBuild) {
     cargo build --release -p nes-app --manifest-path (Join-Path $Root "Cargo.toml")

@@ -59,6 +59,10 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+if [ -z "$OUTDIR" ] || [ "$OUTDIR" = "/" ] || [ "$OUTDIR" = "$HOME" ]; then
+    echo "error: refusing to clean unsafe OUTDIR: $OUTDIR" >&2
+    exit 1
+fi
 rm -rf "$OUTDIR"
 mkdir -p "$OUTDIR"
 APP="$OUTDIR/$APP_NAME.app"
@@ -146,7 +150,7 @@ notarize() {
     xcrun notarytool submit "$file" \
         --apple-id "$MACOS_NOTARY_APPLE_ID" \
         --team-id "$MACOS_NOTARY_TEAM_ID" \
-        --password "@env:MACOS_NOTARY_PASSWORD" \
+        --password "$MACOS_NOTARY_PASSWORD" \
         --wait
 }
 

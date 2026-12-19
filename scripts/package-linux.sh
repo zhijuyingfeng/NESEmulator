@@ -55,8 +55,15 @@ glibc_required() {
     if command -v readelf >/dev/null 2>&1; then
         version="$(readelf --version-info "$BIN" 2>/dev/null |
             grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+    elif command -v objdump >/dev/null 2>&1; then
+        version="$(objdump -T "$BIN" 2>/dev/null |
+            grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
     fi
-    echo "${version:-2.35}"
+    if [ -z "$version" ]; then
+        echo "warning: could not determine the glibc requirement (install binutils); assuming 2.35" >&2
+        version=2.35
+    fi
+    echo "$version"
 }
 GLIBC_MIN="${GLIBC_MIN:-$(glibc_required)}"
 rm -rf "$OUTDIR"

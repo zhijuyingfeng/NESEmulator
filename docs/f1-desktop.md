@@ -66,7 +66,8 @@
 # Linux：.deb + AppImage（需要 cmake、dpkg-deb；AppImage 需要网络下载 appimagetool 或预置 APPIMAGETOOL）
 ./scripts/package-linux.sh
 
-# Windows（PowerShell，需要 Inno Setup 6 的 ISCC.exe 才会生成安装器）
+# Windows（PowerShell 7；需要 Python 3 做导入检查；Inno Setup 6.3+ 的 ISCC.exe
+# 才会生成安装器）
 pwsh scripts/package-windows.ps1
 
 # macOS（必须在 macOS 上运行；使用 hdiutil/ditto/codesign/xcrun）
@@ -92,12 +93,13 @@ Windows 脚本支持 `-Version`、`-OutDir`、`-SkipBuild`、`ISCC` 环境变量
 → staple `.app` → 重打 zip/dmg（dmg 也用 `--timestamp` 签名）→ 公证并 staple dmg。
 公证失败会以非 0 退出。签名证书导入到临时 keychain，退出时恢复原默认 keychain
 并删除临时 keychain 与 `.p12`（`umask 077`）。公证密码通过
-`--password "@env:MACOS_NOTARY_PASSWORD"` 传递，不出现在命令行参数中。
+`--password "$MACOS_NOTARY_PASSWORD"` 传给 `notarytool`（`notarytool` 不支持
+altool 的 `@env:` 语法；CI runner 是临时的，Secrets 在日志中会被掩码）。
 
 CI 中这些值来自仓库 Secrets（`MACOS_SIGN_IDENTITY`、`MACOS_CERTIFICATE`、
 `MACOS_CERTIFICATE_PASSWORD`、`MACOS_NOTARY_APPLE_ID`、`MACOS_NOTARY_TEAM_ID`、
-`MACOS_NOTARY_PASSWORD`）；`pull_request` 事件不会传入这些 Secrets。未配置时脚本
-仍会做 ad-hoc 签名（`codesign --sign -`），产物**未公证**。在 macOS 15+ 上，从
+`MACOS_NOTARY_PASSWORD`）；`pull_request` 事件不会传入这些 Secrets。未配置
+`MACOS_SIGN_IDENTITY` 时脚本做 ad-hoc 签名（`codesign --sign -`），产物**未公证**。在 macOS 15+ 上，从
 浏览器下载的未公证 app 首次打开需要到 **系统设置 → 隐私与安全性 → 仍要打开**
 （Sequoia 起已取消右键“打开”的覆盖方式），或执行
 `xattr -dr com.apple.quarantine "NES Emulator.app"`。
@@ -165,7 +167,9 @@ git tag v0.1.0 && git push origin v0.1.0
   Mac 需在 x86_64 主机上运行 `TARGET=x86_64-apple-darwin bash scripts/package-macos.sh`；
   暂无 universal 包。
 - Windows 安装器未签名（SmartScreen 会提示）；只提供 x64 构建，要求 Windows 10+
-  （`MinVersion=10.0`）；安装器需要 Inno Setup 6.3+。应用使用动态 MSVC CRT，
+  （`MinVersion=10.0`）；安装器需要 Inno Setup 6.3+，打包脚本需要 Python 3
+  （`scripts/check-pe-imports.py` 的导入检查；其系统 DLL 白名单为手工维护，未来
+  SDL3 新增系统 DLL 导入时需要更新）。应用使用动态 MSVC CRT，
   `vcruntime140.dll` 随 zip/安装器放在 exe 同目录（UCRT 在 Windows 10+ 内置）。
   Release 构建使用 GUI 子系统（不弹出控制台窗口）；`--help`/`--version` 的输出在
   stdout 被重定向时可用，交互式控制台中不可见。
@@ -173,8 +177,8 @@ git tag v0.1.0 && git push origin v0.1.0
   `GLIBC_*` 符号自动计算（CI 在 Ubuntu 22.04 上构建，因此为 `libc6 (>= 2.35)`；
   本地在新发行版上构建会自动声明更高的下限）。SDL3 静态链接，X11/Wayland/GL/
   音频/手柄库在运行时按需 dlopen，其余运行库与 `shared-mime-info`、
-  `desktop-file-utils` 列在 `Recommends`。CI 产物在 Ubuntu 22.04 上冒烟，
-  Debian 12（glibc 2.36）及以上可用；更老的发行版需自行构建。
+  `desktop-file-utils` 列在 `Recommends`。CI 产物在 Ubuntu 22.04 上冒烟，因此
+  Ubuntu 22.04+ / Debian 12+（glibc 2.35+）可用；更老的发行版需自行构建。
 - 不包含自动更新、崩溃报告、代码签名（Linux/Windows）与公证（未配置 Secrets 时）。
 - macOS 使用 SDL3 创建的原生应用菜单（含 Quit/`Cmd+Q`）；应用内 UI 由 egui 绘制。
 - 只关联 `.nes` 扩展名，不支持压缩包与 `.zip` 导入。

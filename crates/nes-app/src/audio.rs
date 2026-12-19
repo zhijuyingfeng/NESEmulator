@@ -17,6 +17,8 @@ pub struct AudioOutput {
     /// App-side sample rate of the stream (matches the core's output rate).
     pub sample_rate: u32,
     total_samples: u64,
+    /// Reused stereo interleave buffer (avoids one heap allocation per frame).
+    interleaved: Vec<f32>,
 }
 
 impl AudioOutput {
@@ -42,6 +44,7 @@ impl AudioOutput {
             stream,
             sample_rate: sample_rate.max(1),
             total_samples: 0,
+            interleaved: Vec::new(),
         })
     }
 
@@ -51,17 +54,8 @@ impl AudioOutput {
             return;
         }
         let volume = sanitize_volume(volume);
-        self.push_stereo(samples.iter().map(|&sample| sample * volume));
-    }
-
-    /// Drop any queued audio (used when switching ROMs or loading a state).
-    pub fn clear(&mut self) {
-        let _ = self.stream.clear();
-    }
-
-    fn push_stereo(&mut self, mono: impl Iterator<Item = f32>) {
-        let interleaved = interleave_mono(mono);
-        let frames = (interleaved.len() / 2) as u64;
+        fill_stereo(samples, volume, &mut self.interleaved);
+        let frames = (self.interleaved.len() / 2) as u64;
         self.total_samples += frames;
         // Stereo f32: 8 bytes per sample frame.
         let queued = (self.stream.queued_bytes().unwrap_or(0).max(0) as u64) / 8;
@@ -69,7 +63,12 @@ impl AudioOutput {
             // Host fell behind: drop old data instead of accumulating latency.
             let _ = self.stream.clear();
         }
-        let _ = self.stream.put_data_f32(&interleaved);
+        let _ = self.stream.put_data_f32(&self.interleaved);
+    }
+
+    /// Drop any queued audio (used when switching ROMs or loading a state).
+    pub fn clear(&mut self) {
+        let _ = self.stream.clear();
     }
 
     /// Total mono samples pushed to the device since startup.
@@ -99,20 +98,21 @@ fn sanitize_volume(volume: f32) -> f32 {
     }
 }
 
-/// Duplicate mono samples to stereo, clamping to [-1, 1] and mapping
-/// non-finite samples to silence.
-fn interleave_mono(mono: impl Iterator<Item = f32>) -> Vec<f32> {
-    let mut interleaved = Vec::new();
-    for sample in mono {
+/// Duplicate mono samples to stereo into `out`, applying `volume`, clamping
+/// to [-1, 1] and mapping non-finite samples to silence. `out` is cleared and
+/// reused across calls.
+fn fill_stereo(samples: &[f32], volume: f32, out: &mut Vec<f32>) {
+    out.clear();
+    out.reserve(samples.len() * 2);
+    for &sample in samples {
         let sample = if sample.is_finite() {
-            sample.clamp(-1.0, 1.0)
+            (sample * volume).clamp(-1.0, 1.0)
         } else {
             0.0
         };
-        interleaved.push(sample);
-        interleaved.push(sample);
+        out.push(sample);
+        out.push(sample);
     }
-    interleaved
 }
 
 /// Whether adding `new_frames` to `queued_frames` would exceed the latency cap.
@@ -136,12 +136,28 @@ mod tests {
 
     #[test]
     fn interleave_duplicates_and_clamps() {
-        let out = interleave_mono([0.5f32, -2.0, f32::NAN, 0.25].into_iter());
+        let mut out = Vec::new();
+        fill_stereo(&[0.5f32, -2.0, f32::NAN, 0.25], 1.0, &mut out);
         assert_eq!(out.len(), 8);
         assert_eq!(&out[0..2], &[0.5, 0.5]);
         assert_eq!(&out[2..4], &[-1.0, -1.0]);
         assert_eq!(&out[4..6], &[0.0, 0.0]);
         assert_eq!(&out[6..8], &[0.25, 0.25]);
+    }
+
+    #[test]
+    fn fill_stereo_applies_volume_and_reuses_buffer() {
+        let mut out = Vec::new();
+        fill_stereo(&[0.5, -0.5], 0.5, &mut out);
+        assert_eq!(out, vec![0.25, 0.25, -0.25, -0.25]);
+        let capacity = out.capacity();
+        fill_stereo(&[0.25], 1.0, &mut out);
+        assert_eq!(out, vec![0.25, 0.25]);
+        assert_eq!(
+            out.capacity(),
+            capacity,
+            "buffer reused without reallocating"
+        );
     }
 
     #[test]

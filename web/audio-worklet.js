@@ -11,12 +11,17 @@ class NesAudioProcessor extends AudioWorkletProcessor {
     this.readIndex = 0;
     this.writeIndex = 0;
     this.count = 0;
+    this.volume = 1;
     this.port.onmessage = (event) => {
       const samples = event.data;
       if (samples && samples.clear) {
         this.count = 0;
         this.readIndex = 0;
         this.writeIndex = 0;
+        return;
+      }
+      if (samples && typeof samples.volume === 'number') {
+        this.volume = samples.volume;
         return;
       }
       if (!samples || samples.length === 0) {
@@ -41,8 +46,9 @@ class NesAudioProcessor extends AudioWorkletProcessor {
       return true;
     }
     let i = 0;
+    const volume = this.volume;
     for (; i < channel.length && this.count > 0; i++) {
-      channel[i] = this.buffer[this.readIndex];
+      channel[i] = this.buffer[this.readIndex] * volume;
       this.readIndex = (this.readIndex + 1) % this.capacity;
       this.count--;
     }

@@ -5,10 +5,11 @@
 //! SDL event.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use egui_sdl3::egui::{self, ColorImage, Context, Key, TextureHandle, TextureOptions};
+use egui_sdl3::egui::{self, Color32, ColorImage, Context, Key, TextureHandle, TextureOptions};
 use nes_core::{Buttons, Emulator, EmulatorConfig, Frame};
 
 use crate::audio::AudioOutput;
@@ -73,6 +74,8 @@ pub struct NesApp {
     settings_error: Option<String>,
 
     texture: Option<TextureHandle>,
+    /// Reused frame image; cloned as an Arc into the texture delta each frame.
+    frame_image: Option<Arc<ColorImage>>,
     audio: Option<AudioOutput>,
     audio_subsystem: Option<sdl3::AudioSubsystem>,
     audio_error: Option<String>,
@@ -124,6 +127,7 @@ impl NesApp {
             settings_dirty: false,
             settings_error: None,
             texture: None,
+            frame_image: None,
             audio: None,
             audio_subsystem: None,
             audio_error: None,
@@ -435,8 +439,25 @@ impl NesApp {
                 apply_input(emulator, ctx, &self.settings.keys, &self.gamepads);
             }
             let frame = emulator.run_frame();
-            image =
-                ColorImage::from_rgba_unmultiplied([Frame::WIDTH, Frame::HEIGHT], frame.pixels());
+            let image_arc = self.frame_image.get_or_insert_with(|| {
+                Arc::new(ColorImage::new(
+                    [Frame::WIDTH, Frame::HEIGHT],
+                    vec![Color32::BLACK; Frame::WIDTH * Frame::HEIGHT],
+                ))
+            });
+            if let Some(color_image) = Arc::get_mut(image_arc) {
+                let pixels = color_image.pixels_mut();
+                for (pixel, rgba) in pixels.iter_mut().zip(frame.pixels().as_chunks::<4>().0) {
+                    *pixel = Color32::from_rgb(rgba[0], rgba[1], rgba[2]);
+                }
+            } else {
+                // The previous texture delta still holds the old Arc; replace it.
+                *image_arc = Arc::new(ColorImage::from_rgba_unmultiplied(
+                    [Frame::WIDTH, Frame::HEIGHT],
+                    frame.pixels(),
+                ));
+            }
+            image = Arc::clone(image_arc);
             if let Some(audio) = &mut self.audio {
                 audio.drain_from(emulator, &mut self.audio_scratch, volume);
             }
@@ -452,7 +473,7 @@ impl NesApp {
         self.upload_frame(ctx, image);
     }
 
-    fn upload_frame(&mut self, ctx: &Context, image: ColorImage) {
+    fn upload_frame(&mut self, ctx: &Context, image: Arc<ColorImage>) {
         match &mut self.texture {
             Some(texture) => texture.set(image, TextureOptions::NEAREST),
             None => {

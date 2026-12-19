@@ -35,6 +35,8 @@ pub struct WebEmulator {
     rom_hash: u64,
     frame_ptr: usize,
     frame_len: usize,
+    /// Reused audio drain buffer; read from JS via `audio_ptr()`/`audio_len()`.
+    audio_buf: Vec<f32>,
 }
 
 #[wasm_bindgen]
@@ -62,6 +64,7 @@ impl WebEmulator {
             rom_hash: fnv1a(rom),
             frame_ptr: 0,
             frame_len: 0,
+            audio_buf: Vec::new(),
         };
         web.sync_frame();
         Ok(web)
@@ -93,11 +96,21 @@ impl WebEmulator {
         self.emulator.set_buttons(port, Buttons::from_bits(bits));
     }
 
-    /// Drain all audio samples produced since the last call (mono f32).
-    pub fn drain_audio(&mut self) -> Vec<f32> {
-        let mut out = Vec::new();
-        self.emulator.drain_audio(&mut out);
-        out
+    /// Drain all audio samples produced since the last call into the internal
+    /// buffer; read them with `audio_ptr()` / `audio_len()`. Reusing the
+    /// buffer avoids a wasm allocation per frame.
+    pub fn drain_audio(&mut self) {
+        self.audio_buf.clear();
+        self.emulator.drain_audio(&mut self.audio_buf);
+    }
+
+    /// Pointer to the drained mono f32 samples in wasm memory.
+    pub fn audio_ptr(&self) -> usize {
+        self.audio_buf.as_ptr() as usize
+    }
+
+    pub fn audio_len(&self) -> usize {
+        self.audio_buf.len()
     }
 
     pub fn save_state(&self) -> Vec<u8> {

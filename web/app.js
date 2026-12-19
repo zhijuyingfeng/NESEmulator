@@ -321,6 +321,7 @@ async function setupAudio() {
     });
     state.audioNode.connect(state.audioCtx.destination);
     state.audioReady = true;
+    setWorkletVolume();
     if (state.emulator) {
       // Samples buffered while audio was unavailable would otherwise burst
       // out on the first resume.
@@ -388,21 +389,29 @@ function pushAudio() {
     return;
   }
   // Always drain the core buffer (bounded at two seconds) even at volume 0.
-  const samples = state.emulator.drain_audio();
-  if (samples.length === 0) {
+  state.emulator.drain_audio();
+  const length = state.emulator.audio_len();
+  if (length === 0) {
     return;
   }
-  state.audioSamples += samples.length;
-  const volume = state.settings.volume;
-  if (volume <= 0) {
+  state.audioSamples += length;
+  if (state.settings.volume <= 0) {
     return;
   }
-  if (volume !== 1) {
-    for (let i = 0; i < samples.length; i++) {
-      samples[i] *= volume;
-    }
+  // Volume is applied in the worklet; post a view into wasm memory and let
+  // structured clone copy it (the view is not transferred/detached).
+  const samples = new Float32Array(
+    state.wasm.memory.buffer,
+    state.emulator.audio_ptr(),
+    length,
+  );
+  state.audioNode.port.postMessage(samples);
+}
+
+function setWorkletVolume() {
+  if (state.audioNode) {
+    state.audioNode.port.postMessage({ volume: state.settings.volume });
   }
-  state.audioNode.port.postMessage(samples, [samples.buffer]);
 }
 
 // ------------------------------------------------------------------- input
@@ -827,6 +836,7 @@ function bindEvents() {
     const value = Number(dom.volume.value);
     state.settings.volume = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.6;
     dom.volumeValue.textContent = `${Math.round(state.settings.volume * 100)}%`;
+    setWorkletVolume();
     saveSettings();
   });
   // Release keyboard focus after a slider drag so arrow keys reach the game.

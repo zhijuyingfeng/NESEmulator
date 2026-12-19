@@ -1,6 +1,6 @@
 //! MMC1 / SxROM (iNES mapper 1).
 
-use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
+use super::{MapperImpl, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -16,6 +16,12 @@ pub struct Mmc1 {
     shift_count: u8,
     four_screen: bool,
     initial_control: u8,
+    prg_len: usize,
+    chr_len: usize,
+    /// Byte offsets of the $8000 and $C000 PRG windows.
+    prg_offsets: [usize; 2],
+    /// Byte offsets of the $0000 and $1000 CHR windows (identical in 8 KiB mode).
+    chr_offsets: [usize; 2],
 }
 
 fn mirroring_bits(mirroring: Mirroring) -> u8 {
@@ -30,9 +36,10 @@ fn mirroring_bits(mirroring: Mirroring) -> u8 {
 
 impl Mmc1 {
     /// Create an MMC1 with the header's mirroring as the initial control bits.
-    pub fn new(mirroring: Mirroring) -> Self {
+    pub fn new(cart: &Cartridge) -> Self {
+        let mirroring = cart.mirroring();
         let initial_control = 0x0C | mirroring_bits(mirroring);
-        Self {
+        let mut mapper = Self {
             control: initial_control,
             chr0: 0,
             chr1: 0,
@@ -41,31 +48,70 @@ impl Mmc1 {
             shift_count: 0,
             four_screen: mirroring == Mirroring::FourScreen,
             initial_control,
-        }
+            prg_len: cart.prg_rom().len(),
+            chr_len: cart.chr().len(),
+            prg_offsets: [0; 2],
+            chr_offsets: [0; 2],
+        };
+        mapper.update_offsets();
+        mapper
     }
 
-    fn chr_offset(&self, addr: u16, cart: &Cartridge) -> usize {
-        let chr = cart.chr();
-        if chr.is_empty() {
-            return 0;
-        }
-        if self.control & 0x10 == 0 {
-            let banks = (chr.len() / 0x2000).max(1);
-            let bank = bank_index(usize::from(self.chr0 >> 1), banks);
-            bank * 0x2000 + usize::from(addr & 0x1FFF)
+    /// Recompute the PRG/CHR window offsets after a register write.
+    fn update_offsets(&mut self) {
+        let prg_banks = (self.prg_len / 0x4000).max(1);
+        let mode = (self.control >> 2) & 0x03;
+        // SUROM/SXROM boards with 512 KiB PRG and <=8 KiB CHR use CHR bank 0
+        // bit 4 as PRG A18, selecting one of two 256 KiB halves. The fixed
+        // windows are relative to the selected half.
+        let outer = prg_banks > 16 && self.chr_len <= 0x2000;
+        let half_banks = if outer { 16 } else { prg_banks };
+        let base = if outer && self.chr0 & 0x10 != 0 {
+            16
         } else {
-            let banks = (chr.len() / 0x1000).max(1);
-            let bank = if addr & 0x1000 == 0 {
-                bank_index(usize::from(self.chr0), banks)
-            } else {
-                bank_index(usize::from(self.chr1), banks)
-            };
-            bank * 0x1000 + usize::from(addr & 0x0FFF)
+            0
+        };
+        let (b0, b1) = match mode {
+            0 | 1 => {
+                let local = usize::from(self.prg_bank & 0x0E);
+                (base + local, base + local + 1)
+            }
+            2 => (base, base + usize::from(self.prg_bank & 0x0F)),
+            _ => (
+                base + usize::from(self.prg_bank & 0x0F),
+                base + half_banks - 1,
+            ),
+        };
+        let offset = |bank: usize| wrap_index(wrap_index(bank, prg_banks) * 0x4000, self.prg_len);
+        self.prg_offsets = [offset(b0), offset(b1)];
+
+        if self.chr_len == 0 {
+            self.chr_offsets = [0, 0];
+        } else if self.control & 0x10 == 0 {
+            let banks = (self.chr_len / 0x2000).max(1);
+            let bank = bank_index(usize::from(self.chr0 >> 1), banks);
+            let base = bank * 0x2000;
+            self.chr_offsets = [
+                wrap_index(base, self.chr_len),
+                wrap_index(base + 0x1000, self.chr_len),
+            ];
+        } else {
+            let banks = (self.chr_len / 0x1000).max(1);
+            self.chr_offsets = [
+                wrap_index(
+                    bank_index(usize::from(self.chr0), banks) * 0x1000,
+                    self.chr_len,
+                ),
+                wrap_index(
+                    bank_index(usize::from(self.chr1), banks) * 0x1000,
+                    self.chr_len,
+                ),
+            ];
         }
     }
 }
 
-impl Mapper for Mmc1 {
+impl MapperImpl for Mmc1 {
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8> {
         if let Some(value) = prg_ram_read(addr, cart) {
             return Some(value);
@@ -74,45 +120,12 @@ impl Mapper for Mmc1 {
             return None;
         }
         let prg = cart.prg_rom();
-        let banks = (prg.len() / 0x4000).max(1);
-        let mode = (self.control >> 2) & 0x03;
-        // SUROM/SXROM boards with 512 KiB PRG and <=8 KiB CHR use CHR bank 0
-        // bit 4 as PRG A18, selecting one of two 256 KiB halves. The fixed
-        // windows are relative to the selected half.
-        let outer = banks > 16 && cart.chr().len() <= 0x2000;
-        let half_banks = if outer { 16 } else { banks };
-        let base = if outer && self.chr0 & 0x10 != 0 {
-            16
-        } else {
-            0
-        };
-        let bank = match mode {
-            0 | 1 => {
-                let local = usize::from(self.prg_bank & 0x0E);
-                if addr.get() < 0xC000 {
-                    base + local
-                } else {
-                    base + local + 1
-                }
-            }
-            2 => {
-                if addr.get() < 0xC000 {
-                    base
-                } else {
-                    base + usize::from(self.prg_bank & 0x0F)
-                }
-            }
-            _ => {
-                if addr.get() < 0xC000 {
-                    base + usize::from(self.prg_bank & 0x0F)
-                } else {
-                    base + half_banks - 1
-                }
-            }
-        };
-        let bank = wrap_index(bank, banks);
-        let offset = bank * 0x4000 + usize::from(addr.get() & 0x3FFF);
-        Some(prg[wrap_index(offset, prg.len())])
+        if prg.is_empty() {
+            return None;
+        }
+        let window = usize::from(addr.get() >= 0xC000);
+        let offset = self.prg_offsets[window] + usize::from(addr.get() & 0x3FFF);
+        Some(prg[wrap_index(offset, self.prg_len)])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
@@ -126,6 +139,7 @@ impl Mapper for Mmc1 {
             self.shift = 0;
             self.shift_count = 0;
             self.control |= 0x0C;
+            self.update_offsets();
             return;
         }
 
@@ -140,11 +154,13 @@ impl Mapper for Mmc1 {
             }
             self.shift = 0;
             self.shift_count = 0;
+            self.update_offsets();
         }
     }
 
     fn ppu_read(&mut self, addr: PpuAddr, cart: &mut Cartridge) -> u8 {
-        let offset = self.chr_offset(addr.get(), cart);
+        let window = usize::from(addr.get() & 0x1000 != 0);
+        let offset = self.chr_offsets[window] + usize::from(addr.get() & 0x0FFF);
         chr_read(cart, offset)
     }
 
@@ -152,7 +168,8 @@ impl Mapper for Mmc1 {
         if !cart.chr_ram() {
             return;
         }
-        let offset = self.chr_offset(addr.get(), cart);
+        let window = usize::from(addr.get() & 0x1000 != 0);
+        let offset = self.chr_offsets[window] + usize::from(addr.get() & 0x0FFF);
         chr_write(cart, offset, value);
     }
 
@@ -176,6 +193,7 @@ impl Mapper for Mmc1 {
         self.prg_bank = 0;
         self.shift = 0;
         self.shift_count = 0;
+        self.update_offsets();
     }
 
     fn save_state(&self) -> Vec<u8> {
@@ -205,6 +223,7 @@ impl Mapper for Mmc1 {
             return Err(StateError::Corrupt);
         }
         self.shift_count = bytes[5];
+        self.update_offsets();
         Ok(())
     }
 }
@@ -241,7 +260,7 @@ mod tests {
     #[test]
     fn serial_control_prg_and_chr_modes() {
         let mut cart = make_cart(8, 4);
-        let mut mapper = Mmc1::new(cart.mirroring());
+        let mut mapper = Mmc1::new(&cart);
 
         // Control: vertical mirroring, PRG mode 3, CHR mode 1.
         write_reg(&mut mapper, &mut cart, 0x8000, 0x1E);
@@ -296,7 +315,7 @@ mod tests {
     #[test]
     fn bit7_reset_forces_prg_mode_and_state_roundtrips() {
         let mut cart = make_cart(8, 4);
-        let mut mapper = Mmc1::new(cart.mirroring());
+        let mut mapper = Mmc1::new(&cart);
         write_reg(&mut mapper, &mut cart, 0x8000, 0x10);
         mapper.cpu_write(CpuAddr::new(0x8000), 0x80, &mut cart);
         assert_eq!(mapper.control & 0x0C, 0x0C);
@@ -325,7 +344,7 @@ mod tests {
     #[test]
     fn surom_chr0_bit4_selects_the_outer_512k_prg_half() {
         let mut cart = make_cart(32, 0); // 512 KiB PRG, 8 KiB CHR RAM
-        let mut mapper = Mmc1::new(cart.mirroring());
+        let mut mapper = Mmc1::new(&cart);
         write_reg(&mut mapper, &mut cart, 0x8000, 0x0C); // PRG mode 3
         write_reg(&mut mapper, &mut cart, 0xE000, 0);
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));

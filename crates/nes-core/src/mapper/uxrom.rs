@@ -1,6 +1,6 @@
 //! UxROM (iNES mapper 2): switchable 16 KiB PRG bank at $8000, fixed last bank at $C000.
 
-use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
+use super::{MapperImpl, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -10,16 +10,35 @@ use crate::error::StateError;
 pub struct UxRom {
     bank: u8,
     mirroring: Mirroring,
+    prg_len: usize,
+    /// Byte offsets of the $8000 and $C000 16 KiB windows.
+    prg_offsets: [usize; 2],
 }
 
 impl UxRom {
     /// Create a mapper with the header's nametable mirroring.
-    pub fn new(mirroring: Mirroring) -> Self {
-        Self { bank: 0, mirroring }
+    pub fn new(cart: &Cartridge) -> Self {
+        let mut mapper = Self {
+            bank: 0,
+            mirroring: cart.mirroring(),
+            prg_len: cart.prg_rom().len(),
+            prg_offsets: [0; 2],
+        };
+        mapper.update_offsets();
+        mapper
+    }
+
+    fn update_offsets(&mut self) {
+        let banks = (self.prg_len / 0x4000).max(1);
+        let low = bank_index(usize::from(self.bank), banks);
+        self.prg_offsets = [
+            wrap_index(low * 0x4000, self.prg_len),
+            wrap_index((banks - 1) * 0x4000, self.prg_len),
+        ];
     }
 }
 
-impl Mapper for UxRom {
+impl MapperImpl for UxRom {
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8> {
         if let Some(value) = prg_ram_read(addr, cart) {
             return Some(value);
@@ -28,22 +47,21 @@ impl Mapper for UxRom {
             return None;
         }
         let prg = cart.prg_rom();
-        let banks = (prg.len() / 0x4000).max(1);
-        let bank = if addr.get() < 0xC000 {
-            bank_index(usize::from(self.bank), banks)
-        } else {
-            banks - 1
-        };
-        let offset = bank * 0x4000 + usize::from(addr.get() & 0x3FFF);
-        Some(prg[wrap_index(offset, prg.len())])
+        if prg.is_empty() {
+            return None;
+        }
+        let window = usize::from(addr.get() >= 0xC000);
+        let offset = self.prg_offsets[window] + usize::from(addr.get() & 0x3FFF);
+        Some(prg[wrap_index(offset, self.prg_len)])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
         if prg_ram_write(addr, value, cart) {
             return;
         }
-        if addr.get() >= 0x8000 {
+        if addr.get() >= 0x8000 && self.bank != value {
             self.bank = value;
+            self.update_offsets();
         }
     }
 
@@ -61,6 +79,7 @@ impl Mapper for UxRom {
 
     fn reset(&mut self) {
         self.bank = 0;
+        self.update_offsets();
     }
 
     fn save_state(&self) -> Vec<u8> {
@@ -75,6 +94,7 @@ impl Mapper for UxRom {
             return Err(StateError::InvalidFormat);
         }
         self.bank = bytes[0];
+        self.update_offsets();
         Ok(())
     }
 }
@@ -105,7 +125,7 @@ mod tests {
     #[test]
     fn switches_16k_banks_and_keeps_last_fixed() {
         let mut cart = make_cart(4, 1);
-        let mut mapper = UxRom::new(cart.mirroring());
+        let mut mapper = UxRom::new(&cart);
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));
         mapper.cpu_write(CpuAddr::new(0x8000), 2, &mut cart);
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(2));

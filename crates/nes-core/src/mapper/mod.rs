@@ -18,11 +18,14 @@ pub use mmc3::Mmc3;
 pub use nrom::Nrom;
 pub use uxrom::UxRom;
 
-/// A cartridge mapper: CPU/PPU address translation plus mapper-owned state.
+/// A cartridge mapper implementation: CPU/PPU address translation plus
+/// mapper-owned state.
 ///
 /// Implementations receive the cartridge on every access so ROM and CHR memory
 /// stay owned by the bus, with no shared ownership or interior mutability.
-pub trait Mapper: fmt::Debug + Send {
+/// The bus holds the concrete [`Mapper`] enum; this trait only provides the
+/// per-board methods (statically dispatched through the enum).
+pub trait MapperImpl: fmt::Debug + Send {
     /// Map a CPU read in `$4020-$FFFF`. Returns `None` for unmapped addresses
     /// (the bus then supplies open bus).
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8>;
@@ -82,16 +85,158 @@ pub trait Mapper: fmt::Debug + Send {
     }
 }
 
-/// Construct the mapper for a parsed cartridge.
-pub fn create(cart: &Cartridge) -> Result<Box<dyn Mapper>, RomError> {
-    match cart.mapper() {
-        0 => Ok(Box::new(Nrom::new(cart.mirroring()))),
-        1 => Ok(Box::new(Mmc1::new(cart.mirroring()))),
-        2 => Ok(Box::new(UxRom::new(cart.mirroring()))),
-        3 => Ok(Box::new(CnRom::new(cart.mirroring()))),
-        4 => Ok(Box::new(Mmc3::new(cart.mirroring()))),
-        mapper => Err(RomError::UnsupportedMapper(mapper)),
+/// The active cartridge mapper, dispatched statically through this enum.
+///
+/// Each variant owns a board implementation; there is no trait object or
+/// vtable on the CPU/PPU hot paths.
+#[derive(Debug)]
+pub enum Mapper {
+    Nrom(Nrom),
+    Mmc1(Mmc1),
+    UxRom(UxRom),
+    CnRom(CnRom),
+    Mmc3(Mmc3),
+}
+
+impl Mapper {
+    /// Construct the mapper declared by a parsed cartridge.
+    pub fn new(cart: &Cartridge) -> Result<Self, RomError> {
+        match cart.mapper() {
+            0 => Ok(Self::Nrom(Nrom::new(cart.mirroring()))),
+            1 => Ok(Self::Mmc1(Mmc1::new(cart))),
+            2 => Ok(Self::UxRom(UxRom::new(cart))),
+            3 => Ok(Self::CnRom(CnRom::new(cart))),
+            4 => Ok(Self::Mmc3(Mmc3::new(cart))),
+            mapper => Err(RomError::UnsupportedMapper(mapper)),
+        }
     }
+}
+
+impl MapperImpl for Mapper {
+    fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8> {
+        match self {
+            Self::Nrom(m) => m.cpu_read(addr, cart),
+            Self::Mmc1(m) => m.cpu_read(addr, cart),
+            Self::UxRom(m) => m.cpu_read(addr, cart),
+            Self::CnRom(m) => m.cpu_read(addr, cart),
+            Self::Mmc3(m) => m.cpu_read(addr, cart),
+        }
+    }
+
+    fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
+        match self {
+            Self::Nrom(m) => m.cpu_write(addr, value, cart),
+            Self::Mmc1(m) => m.cpu_write(addr, value, cart),
+            Self::UxRom(m) => m.cpu_write(addr, value, cart),
+            Self::CnRom(m) => m.cpu_write(addr, value, cart),
+            Self::Mmc3(m) => m.cpu_write(addr, value, cart),
+        }
+    }
+
+    fn ppu_read(&mut self, addr: PpuAddr, cart: &mut Cartridge) -> u8 {
+        match self {
+            Self::Nrom(m) => m.ppu_read(addr, cart),
+            Self::Mmc1(m) => m.ppu_read(addr, cart),
+            Self::UxRom(m) => m.ppu_read(addr, cart),
+            Self::CnRom(m) => m.ppu_read(addr, cart),
+            Self::Mmc3(m) => m.ppu_read(addr, cart),
+        }
+    }
+
+    fn ppu_write(&mut self, addr: PpuAddr, value: u8, cart: &mut Cartridge) {
+        match self {
+            Self::Nrom(m) => m.ppu_write(addr, value, cart),
+            Self::Mmc1(m) => m.ppu_write(addr, value, cart),
+            Self::UxRom(m) => m.ppu_write(addr, value, cart),
+            Self::CnRom(m) => m.ppu_write(addr, value, cart),
+            Self::Mmc3(m) => m.ppu_write(addr, value, cart),
+        }
+    }
+
+    fn mirroring(&self) -> Mirroring {
+        match self {
+            Self::Nrom(m) => m.mirroring(),
+            Self::Mmc1(m) => m.mirroring(),
+            Self::UxRom(m) => m.mirroring(),
+            Self::CnRom(m) => m.mirroring(),
+            Self::Mmc3(m) => m.mirroring(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Nrom(m) => m.reset(),
+            Self::Mmc1(m) => m.reset(),
+            Self::UxRom(m) => m.reset(),
+            Self::CnRom(m) => m.reset(),
+            Self::Mmc3(m) => m.reset(),
+        }
+    }
+
+    fn irq_line(&self) -> bool {
+        match self {
+            Self::Nrom(m) => m.irq_line(),
+            Self::Mmc1(m) => m.irq_line(),
+            Self::UxRom(m) => m.irq_line(),
+            Self::CnRom(m) => m.irq_line(),
+            Self::Mmc3(m) => m.irq_line(),
+        }
+    }
+
+    fn irq_line_at(&self, ppu_cycle: u64) -> bool {
+        match self {
+            Self::Nrom(m) => m.irq_line_at(ppu_cycle),
+            Self::Mmc1(m) => m.irq_line_at(ppu_cycle),
+            Self::UxRom(m) => m.irq_line_at(ppu_cycle),
+            Self::CnRom(m) => m.irq_line_at(ppu_cycle),
+            Self::Mmc3(m) => m.irq_line_at(ppu_cycle),
+        }
+    }
+
+    fn on_ppu_a12(&mut self, high: bool, ppu_cycle: u64) {
+        match self {
+            Self::Nrom(m) => m.on_ppu_a12(high, ppu_cycle),
+            Self::Mmc1(m) => m.on_ppu_a12(high, ppu_cycle),
+            Self::UxRom(m) => m.on_ppu_a12(high, ppu_cycle),
+            Self::CnRom(m) => m.on_ppu_a12(high, ppu_cycle),
+            Self::Mmc3(m) => m.on_ppu_a12(high, ppu_cycle),
+        }
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        match self {
+            Self::Nrom(m) => m.save_state(),
+            Self::Mmc1(m) => m.save_state(),
+            Self::UxRom(m) => m.save_state(),
+            Self::CnRom(m) => m.save_state(),
+            Self::Mmc3(m) => m.save_state(),
+        }
+    }
+
+    fn load_state(&mut self, version: u8, bytes: &[u8]) -> Result<(), StateError> {
+        match self {
+            Self::Nrom(m) => m.load_state(version, bytes),
+            Self::Mmc1(m) => m.load_state(version, bytes),
+            Self::UxRom(m) => m.load_state(version, bytes),
+            Self::CnRom(m) => m.load_state(version, bytes),
+            Self::Mmc3(m) => m.load_state(version, bytes),
+        }
+    }
+
+    fn state_version(&self) -> u8 {
+        match self {
+            Self::Nrom(m) => m.state_version(),
+            Self::Mmc1(m) => m.state_version(),
+            Self::UxRom(m) => m.state_version(),
+            Self::CnRom(m) => m.state_version(),
+            Self::Mmc3(m) => m.state_version(),
+        }
+    }
+}
+
+/// Construct the mapper for a parsed cartridge.
+pub fn create(cart: &Cartridge) -> Result<Mapper, RomError> {
+    Mapper::new(cart)
 }
 
 pub(crate) fn prg_ram_read(addr: CpuAddr, cart: &Cartridge) -> Option<u8> {

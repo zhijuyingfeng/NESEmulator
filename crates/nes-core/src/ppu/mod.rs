@@ -12,7 +12,7 @@ mod tests;
 use crate::address::PpuAddr;
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::frame::Frame;
-use crate::mapper::Mapper;
+use crate::mapper::{Mapper, MapperImpl};
 use crate::region::Region;
 use serde::{Deserialize, Serialize};
 
@@ -191,7 +191,7 @@ impl Ppu {
 
     /// Advance one PPU dot.
     #[inline]
-    pub(crate) fn tick(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+    pub(crate) fn tick(&mut self, mapper: &mut Mapper, cart: &mut Cartridge) {
         let rendering_enabled = self.mask & 0x18 != 0;
 
         if self.scanline == self.vblank_scanline && self.dot == 1 {
@@ -395,12 +395,7 @@ impl Ppu {
         self.io_bus = value;
     }
 
-    pub(crate) fn cpu_read(
-        &mut self,
-        reg: u8,
-        mapper: &mut dyn Mapper,
-        cart: &mut Cartridge,
-    ) -> u8 {
+    pub(crate) fn cpu_read(&mut self, reg: u8, mapper: &mut Mapper, cart: &mut Cartridge) -> u8 {
         match reg & 0x07 {
             2 => {
                 let result = (self.status & 0xE0) | (self.io_bus & 0x1F);
@@ -452,7 +447,7 @@ impl Ppu {
         &mut self,
         reg: u8,
         value: u8,
-        mapper: &mut dyn Mapper,
+        mapper: &mut Mapper,
         cart: &mut Cartridge,
     ) {
         match reg & 0x07 {
@@ -555,7 +550,7 @@ impl Ppu {
         &mut self,
         addr: u16,
         mirroring: Mirroring,
-        mapper: &mut dyn Mapper,
+        mapper: &mut Mapper,
         cart: &mut Cartridge,
     ) -> u8 {
         let addr = addr & 0x3FFF;
@@ -575,7 +570,7 @@ impl Ppu {
         addr: u16,
         value: u8,
         mirroring: Mirroring,
-        mapper: &mut dyn Mapper,
+        mapper: &mut Mapper,
         cart: &mut Cartridge,
     ) {
         let addr = addr & 0x3FFF;

@@ -1,6 +1,6 @@
 //! NROM (iNES mapper 0): no bank switching.
 
-use super::{Mapper, wrap_index};
+use super::{MapperImpl, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 
@@ -17,7 +17,7 @@ impl Nrom {
     }
 }
 
-impl Mapper for Nrom {
+impl MapperImpl for Nrom {
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8> {
         if (0x6000..=0x7FFF).contains(&addr.get()) {
             let ram = cart.prg_ram();

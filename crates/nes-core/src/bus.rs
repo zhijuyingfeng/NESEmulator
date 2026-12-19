@@ -10,7 +10,7 @@ use crate::buttons::Buttons;
 use crate::cartridge::Cartridge;
 use crate::error::{RomError, StateError};
 use crate::frame::Frame;
-use crate::mapper::{self, Mapper};
+use crate::mapper::{self, Mapper, MapperImpl};
 use crate::ppu::Ppu;
 use crate::region::Region;
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,7 @@ impl Controller {
 pub struct Bus {
     ram: [u8; RAM_SIZE],
     cartridge: Cartridge,
-    mapper: Box<dyn Mapper>,
+    mapper: Mapper,
     controllers: [Controller; 2],
     open_bus: u8,
     ppu: Ppu,
@@ -248,7 +248,7 @@ impl Bus {
         *ppu_dot_accumulator += *ppu_rate_num;
         while *ppu_dot_accumulator >= *ppu_rate_den {
             *ppu_dot_accumulator -= *ppu_rate_den;
-            ppu.tick(mapper.as_mut(), cartridge);
+            ppu.tick(mapper, cartridge);
         }
         apu.tick_cpu_cycle();
     }
@@ -335,7 +335,7 @@ impl Bus {
             cartridge,
             ..
         } = self;
-        ppu.cpu_read(reg, mapper.as_mut(), cartridge)
+        ppu.cpu_read(reg, mapper, cartridge)
     }
 
     fn ppu_register_write(&mut self, addr: CpuAddr, value: u8) {
@@ -346,7 +346,7 @@ impl Bus {
             cartridge,
             ..
         } = self;
-        ppu.cpu_write(reg, value, mapper.as_mut(), cartridge);
+        ppu.cpu_write(reg, value, mapper, cartridge);
     }
 
     fn apu_register_write(&mut self, addr: CpuAddr, value: u8) {

@@ -1,6 +1,6 @@
 //! MMC3 / TxROM (iNES mapper 4).
 
-use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
+use super::{MapperImpl, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -26,6 +26,12 @@ pub struct Mmc3 {
     irq_assert_cycle: Option<u64>,
     a12_high: bool,
     a12_low_start: u64,
+    prg_len: usize,
+    chr_len: usize,
+    /// Byte offsets of the four 8 KiB PRG windows at $8000-$FFFF.
+    prg_offsets: [usize; 4],
+    /// Byte offsets of the eight 1 KiB CHR windows at $0000-$1FFF.
+    chr_offsets: [usize; 8],
 }
 
 fn mirroring_to_byte(mirroring: Mirroring) -> u8 {
@@ -51,8 +57,9 @@ fn mirroring_from_byte(value: u8) -> Option<Mirroring> {
 
 impl Mmc3 {
     /// Create an MMC3 with the header's mirroring.
-    pub fn new(mirroring: Mirroring) -> Self {
-        Self {
+    pub fn new(cart: &Cartridge) -> Self {
+        let mirroring = cart.mirroring();
+        let mut mapper = Self {
             bank_select: 0,
             bank_regs: [0; 8],
             mirroring,
@@ -68,31 +75,39 @@ impl Mmc3 {
             irq_assert_cycle: None,
             a12_high: false,
             a12_low_start: 0,
-        }
+            prg_len: cart.prg_rom().len(),
+            chr_len: cart.chr().len(),
+            prg_offsets: [0; 4],
+            chr_offsets: [0; 8],
+        };
+        mapper.update_offsets();
+        mapper
     }
 
-    fn prg_bank(&self, addr: u16, cart: &Cartridge) -> usize {
-        let prg = cart.prg_rom();
-        let banks = (prg.len() / 0x2000).max(1);
+    /// Recompute the PRG/CHR window offsets after a bank register write.
+    fn update_offsets(&mut self) {
+        let prg_banks = (self.prg_len / 0x2000).max(1);
         let prg_mode = self.bank_select & 0x40 != 0;
         let r6 = usize::from(self.bank_regs[6] & 0x3F);
         let r7 = usize::from(self.bank_regs[7] & 0x3F);
-        let last = banks - 1;
-        let second_last = banks.saturating_sub(2);
-        let bank = match (prg_mode, addr) {
-            (false, 0x8000..=0x9FFF) => r6,
-            (false, 0xA000..=0xBFFF) => r7,
-            (false, 0xC000..=0xDFFF) => second_last,
-            (false, _) => last,
-            (true, 0x8000..=0x9FFF) => second_last,
-            (true, 0xA000..=0xBFFF) => r7,
-            (true, 0xC000..=0xDFFF) => r6,
-            (true, _) => last,
+        let last = prg_banks - 1;
+        let second_last = prg_banks.saturating_sub(2);
+        let (b0, b1, b2, b3) = if prg_mode {
+            (second_last, r7, r6, last)
+        } else {
+            (r6, r7, second_last, last)
         };
-        bank_index(bank, banks)
-    }
+        let prg_at = |bank: usize| wrap_index(bank_index(bank, prg_banks) * 0x2000, self.prg_len);
+        self.prg_offsets = [prg_at(b0), prg_at(b1), prg_at(b2), prg_at(b3)];
 
-    fn chr_bank_offset(&self, addr: u16) -> (usize, usize) {
+        let chr_banks = (self.chr_len / 0x400).max(1);
+        let chr_at = |bank: usize| {
+            if self.chr_len == 0 {
+                0
+            } else {
+                wrap_index(bank_index(bank, chr_banks) * 0x400, self.chr_len)
+            }
+        };
         let chr_mode = self.bank_select & 0x80 != 0;
         let r0 = usize::from(self.bank_regs[0] & 0xFE);
         let r1 = usize::from(self.bank_regs[1] & 0xFE);
@@ -100,33 +115,12 @@ impl Mmc3 {
         let r3 = usize::from(self.bank_regs[3]);
         let r4 = usize::from(self.bank_regs[4]);
         let r5 = usize::from(self.bank_regs[5]);
-        if chr_mode {
-            match addr & 0x1FFF {
-                0x0000..=0x03FF => (r2, usize::from(addr & 0x03FF)),
-                0x0400..=0x07FF => (r3, usize::from(addr & 0x03FF)),
-                0x0800..=0x0BFF => (r4, usize::from(addr & 0x03FF)),
-                0x0C00..=0x0FFF => (r5, usize::from(addr & 0x03FF)),
-                0x1000..=0x13FF => (r0, usize::from(addr & 0x03FF)),
-                0x1400..=0x17FF => (r0 + 1, usize::from(addr & 0x03FF)),
-                0x1800..=0x1BFF => (r1, usize::from(addr & 0x03FF)),
-                _ => (r1 + 1, usize::from(addr & 0x03FF)),
-            }
+        let banks = if chr_mode {
+            [r2, r3, r4, r5, r0, r0 + 1, r1, r1 + 1]
         } else {
-            match addr & 0x1FFF {
-                0x0000..=0x07FF => (
-                    r0 + usize::from((addr & 0x0400) != 0),
-                    usize::from(addr & 0x03FF),
-                ),
-                0x0800..=0x0FFF => (
-                    r1 + usize::from((addr & 0x0400) != 0),
-                    usize::from(addr & 0x03FF),
-                ),
-                0x1000..=0x13FF => (r2, usize::from(addr & 0x03FF)),
-                0x1400..=0x17FF => (r3, usize::from(addr & 0x03FF)),
-                0x1800..=0x1BFF => (r4, usize::from(addr & 0x03FF)),
-                _ => (r5, usize::from(addr & 0x03FF)),
-            }
-        }
+            [r0, r0 + 1, r1, r1 + 1, r2, r3, r4, r5]
+        };
+        self.chr_offsets = banks.map(chr_at);
     }
 
     fn clock_irq(&mut self, ppu_cycle: u64) {
@@ -145,7 +139,7 @@ impl Mmc3 {
     }
 }
 
-impl Mapper for Mmc3 {
+impl MapperImpl for Mmc3 {
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8> {
         if (0x6000..=0x7FFF).contains(&addr.get()) {
             if !self.prg_ram_enabled {
@@ -157,9 +151,12 @@ impl Mapper for Mmc3 {
             return None;
         }
         let prg = cart.prg_rom();
-        let bank = self.prg_bank(addr.get(), cart);
-        let offset = bank * 0x2000 + usize::from(addr.get() & 0x1FFF);
-        Some(prg[wrap_index(offset, prg.len())])
+        if prg.is_empty() {
+            return None;
+        }
+        let window = usize::from((addr.get() - 0x8000) / 0x2000);
+        let offset = self.prg_offsets[window] + usize::from(addr.get() & 0x1FFF);
+        Some(prg[wrap_index(offset, self.prg_len)])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
@@ -200,25 +197,24 @@ impl Mapper for Mmc3 {
             (3, false) => self.irq_enabled = true,
             _ => {}
         }
+        if region == 0 {
+            self.update_offsets();
+        }
     }
 
     fn ppu_read(&mut self, addr: PpuAddr, cart: &mut Cartridge) -> u8 {
-        let (bank, offset_in_bank) = self.chr_bank_offset(addr.get());
-        let chr = cart.chr();
-        let banks = (chr.len() / 0x400).max(1);
-        let bank = bank_index(bank, banks);
-        chr_read(cart, bank * 0x400 + offset_in_bank)
+        let window = usize::from((addr.get() & 0x1FFF) >> 10);
+        let offset = self.chr_offsets[window] + usize::from(addr.get() & 0x03FF);
+        chr_read(cart, offset)
     }
 
     fn ppu_write(&mut self, addr: PpuAddr, value: u8, cart: &mut Cartridge) {
         if !cart.chr_ram() {
             return;
         }
-        let (bank, offset_in_bank) = self.chr_bank_offset(addr.get());
-        let chr = cart.chr();
-        let banks = (chr.len() / 0x400).max(1);
-        let bank = bank_index(bank, banks);
-        chr_write(cart, bank * 0x400 + offset_in_bank, value);
+        let window = usize::from((addr.get() & 0x1FFF) >> 10);
+        let offset = self.chr_offsets[window] + usize::from(addr.get() & 0x03FF);
+        chr_write(cart, offset, value);
     }
 
     fn mirroring(&self) -> Mirroring {
@@ -243,6 +239,7 @@ impl Mapper for Mmc3 {
         self.irq_assert_cycle = None;
         self.a12_high = false;
         self.a12_low_start = 0;
+        self.update_offsets();
     }
 
     fn irq_line(&self) -> bool {
@@ -319,6 +316,7 @@ impl Mapper for Mmc3 {
         raw.copy_from_slice(&bytes[cursor..cursor + 8]);
         let assert_cycle = u64::from_le_bytes(raw);
         self.irq_assert_cycle = (assert_cycle != u64::MAX).then_some(assert_cycle);
+        self.update_offsets();
         Ok(())
     }
 }
@@ -354,7 +352,7 @@ mod tests {
     #[test]
     fn prg_and_chr_banking_modes() {
         let mut cart = make_cart(4, 4); // 8 x 8 KiB PRG banks, 32 x 1 KiB CHR banks
-        let mut mapper = Mmc3::new(cart.mirroring());
+        let mut mapper = Mmc3::new(&cart);
 
         // PRG mode 0: R6 at $8000, R7 at $A000, second-last/last fixed.
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));
@@ -411,7 +409,7 @@ mod tests {
     #[test]
     fn mirroring_prg_ram_protect_and_irq() {
         let mut cart = make_cart(4, 4);
-        let mut mapper = Mmc3::new(cart.mirroring());
+        let mut mapper = Mmc3::new(&cart);
 
         mapper.cpu_write(CpuAddr::new(0xA000), 0, &mut cart);
         assert_eq!(mapper.mirroring(), Mirroring::Vertical);

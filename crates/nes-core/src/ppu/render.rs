@@ -4,12 +4,12 @@ use super::{Ppu, SpritePixel, SpriteSlot, palette};
 use crate::address::PpuAddr;
 use crate::cartridge::Cartridge;
 use crate::frame::Frame;
-use crate::mapper::Mapper;
+use crate::mapper::{Mapper, MapperImpl};
 
 impl Ppu {
     /// Snapshot the scroll state and evaluate sprites at the start of a line.
     #[inline]
-    pub(super) fn begin_line(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+    pub(super) fn begin_line(&mut self, mapper: &mut Mapper, cart: &mut Cartridge) {
         self.line_v = self.v;
         self.line_fine_x = self.fine_x;
         self.sprite_count = 0;
@@ -87,7 +87,7 @@ impl Ppu {
     }
 
     #[inline]
-    fn build_background_line(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+    fn build_background_line(&mut self, mapper: &mut Mapper, cart: &mut Cartridge) {
         let v = self.line_v;
         let fine_x = usize::from(self.line_fine_x);
         let coarse_x0 = v & 0x001F;
@@ -201,7 +201,7 @@ impl Ppu {
 
     /// Render one visible pixel for the current dot.
     #[inline]
-    pub(super) fn render_pixel(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+    pub(super) fn render_pixel(&mut self, mapper: &mut Mapper, cart: &mut Cartridge) {
         let x = (self.dot - 1) as u8;
         let bg_enabled = self.mask & 0x08 != 0 && (x >= 8 || self.mask & 0x02 != 0);
         let sprites_enabled = self.mask & 0x10 != 0 && (x >= 8 || self.mask & 0x04 != 0);
@@ -295,7 +295,7 @@ impl Ppu {
     pub(super) fn background_pixel(
         &self,
         x: u8,
-        mapper: &mut dyn Mapper,
+        mapper: &mut Mapper,
         cart: &mut Cartridge,
     ) -> (u8, u8) {
         // Use the live scroll registers: after a mid-line $2005/$2006 write

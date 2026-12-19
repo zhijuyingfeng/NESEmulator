@@ -103,7 +103,13 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --out frames/
   镜像与 trainer、NROM 映射、总线映射/open bus/手柄移位寄存器、API 桩行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
   二进制，校验 PPM 输出与错误路径）。
-- CI 在 `.github/workflows/ci.yml`：fmt、clippy（`-D warnings`）、`cargo test`。
+- CI 在 `.github/workflows/ci.yml`：
+  - `lint`：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`；
+  - `test`：Ubuntu / Windows / macOS 三平台矩阵跑 `cargo test --workspace`；
+  - `targets`：`nes-core` 对 `wasm32-unknown-unknown`、`aarch64-linux-android`、
+    `aarch64-unknown-linux-ohos` 做 `cargo check`（平台预检，不链接）；
+  - `rom-smoke`：用 `scripts/fetch-test-roms.sh` 下载 nestest（SHA-256 校验、镜像回退），
+    再运行 `nes-headless` 做冒烟测试。
 
 ## 下一阶段入口
 

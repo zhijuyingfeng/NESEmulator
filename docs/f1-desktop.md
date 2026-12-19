@@ -39,15 +39,20 @@
   `assets/linux/nes-app.xml` 注册 `*.nes`（大小写）到 `application/x-nes-rom`；
   `StartupWMClass=io.github.zhijuyingfeng.nesemulator` 与 SDL3 的 `SDL_GetAppID()`
   （即应用标识符）一致。deb 的 postinst/postrm 会刷新 MIME/desktop/图标缓存。
+  AppImage 本身不安装 desktop/MIME 文件，文件关联需要 AppImageLauncher/appimaged
+  之类的集成；AppImage 直接运行时仍可用命令行参数与拖放。
 - **Windows**：安装器把 `.nes` 关联到 `NESEmulator.nes`（`"%1"` 传入路径），注册
   `Applications\nes-app.exe`、`RegisteredApplications` 与 `Capabilities`
   （可在“打开方式”中选择）；这些注册表项只在勾选 “Associate .nes files” 任务时写入，
-  卸载时清理。
+  卸载时清理（Inno Setup 的 `ChangesAssociations=yes` 会刷新外壳关联）。卸载不会
+  恢复安装前 `.nes` 原有的默认关联。
 - **macOS**：`Info.plist` 声明 `CFBundleDocumentTypes` 与
   `UTExportedTypeDeclarations`（UTI `io.github.zhijuyingfeng.nes.rom`，扩展名 `nes`，
   MIME `application/x-nes-rom`）。双击/“打开方式”由 SDL3 的
-  `application:openFiles:` 转成 `SDL_EVENT_DROP_FILE`，应用通过 egui 的
-  `dropped_files` 加载 ROM；命令行路径与拖放同样可用。
+  `application:openFile:` 转成 `SDL_EVENT_DROP_FILE`，应用通过 egui 的
+  `dropped_files` 加载 ROM；命令行路径与拖放同样可用。注意：使用
+  `SDL_VIDEODRIVER=dummy` 时 Cocoa 委托不会注册，因此 dummy 驱动的 CI 冒烟无法
+  覆盖该路径（真机验证已确认可用）。
 - **默认数据目录**（设置 `settings.json` 与 `saves/`）来自
   `SDL_GetPrefPath("NESEmulator", "nes-app")`：
   - Linux：`~/.local/share/NESEmulator/nes-app/`（遵循 `XDG_DATA_HOME`）
@@ -83,14 +88,18 @@ Windows 脚本支持 `-Version`、`-OutDir`、`-SkipBuild`、`ISCC` 环境变量
 - `MACOS_NOTARY_APPLE_ID`、`MACOS_NOTARY_TEAM_ID`、`MACOS_NOTARY_PASSWORD`：
   调用 `xcrun notarytool submit --wait`，成功后 `stapler staple` 到 `.app` 和 `.dmg`
 
-流程：签名 `.app`（hardened runtime + `assets/macos/entitlements.plist`，允许 SDL
-动态加载后端库）→ 打 zip → 公证 zip → staple `.app` → 重打 zip/dmg → 公证并
-staple dmg。公证失败会以非 0 退出。
+流程：签名 `.app`（hardened runtime，`codesign --timestamp`）→ 打 zip → 公证 zip
+→ staple `.app` → 重打 zip/dmg（dmg 也用 `--timestamp` 签名）→ 公证并 staple dmg。
+公证失败会以非 0 退出。签名证书导入到临时 keychain，退出时恢复原默认 keychain
+并删除临时 keychain 与 `.p12`（`umask 077`）。公证密码通过
+`--password "@env:MACOS_NOTARY_PASSWORD"` 传递，不出现在命令行参数中。
 
 CI 中这些值来自仓库 Secrets（`MACOS_SIGN_IDENTITY`、`MACOS_CERTIFICATE`、
 `MACOS_CERTIFICATE_PASSWORD`、`MACOS_NOTARY_APPLE_ID`、`MACOS_NOTARY_TEAM_ID`、
-`MACOS_NOTARY_PASSWORD`）；未配置时构建未签名产物。未设置 `MACOS_SIGN_IDENTITY` 时脚本仍会做 ad-hoc 签名（`codesign --sign -`），
-未签名/未公证的 app 在 Gatekeeper 下首次打开需要右键“打开”，或由用户执行
+`MACOS_NOTARY_PASSWORD`）；`pull_request` 事件不会传入这些 Secrets。未配置时脚本
+仍会做 ad-hoc 签名（`codesign --sign -`），产物**未公证**。在 macOS 15+ 上，从
+浏览器下载的未公证 app 首次打开需要到 **系统设置 → 隐私与安全性 → 仍要打开**
+（Sequoia 起已取消右键“打开”的覆盖方式），或执行
 `xattr -dr com.apple.quarantine "NES Emulator.app"`。
 
 ## CI 工作流
@@ -104,12 +113,18 @@ CI 中这些值来自仓库 Secrets（`MACOS_SIGN_IDENTITY`、`MACOS_CERTIFICATE
 - `desktop-smoke`（三平台矩阵）：clippy/test/release 构建 nes-app；Ubuntu 安装
   CMake/X11/Wayland/音频/手柄开发包；下载 nestest；`SDL_VIDEODRIVER=dummy
   SDL_AUDIODRIVER=dummy NES_APP_DATA_DIR=$(mktemp -d)` 下运行 `--smoke-frames 60`。
-- `package-linux`：构建 deb + AppImage，并对 AppImage 做 smoke，上传
-  `linux-packages` 产物。
-- `package-windows`：安装 Inno Setup，构建 zip + 安装器，上传 `windows-packages`。
-- `package-macos`：构建 `.app`/zip/dmg（有 Secrets 时签名/公证），上传
+- `package-linux`（**ubuntu-22.04**，glibc 2.35）：构建 deb + AppImage
+  （`REQUIRE_APPIMAGE=1`，appimagetool 1.9.1 并校验 SHA-256），在 22.04 上分别对
+  AppImage 与 deb 解包后的二进制做 smoke，上传 `linux-packages` 产物。
+- `package-windows`：安装 Inno Setup（需 6.3+），构建 zip + 安装器
+  （`-RequireInstaller`），并用 `scripts/check-pe-imports.py` 检查非系统 DLL 导入
+  都已随包携带（`vcruntime140.dll`），上传 `windows-packages`。
+- `package-macos`：构建 `.app`/zip/dmg（非 PR 且有 Secrets 时签名/公证），上传
   `macos-packages`。
-- `release`（仅 `v*` tag）：下载三平台产物，生成 `SHA256SUMS`，创建 GitHub Release。
+- `release`（仅 `v*` tag，依赖全部测试与打包 job）：下载三平台产物，生成
+  `SHA256SUMS`，创建 GitHub Release。
+- 所有 action 固定到完整 commit SHA；`dtolnay/rust-toolchain` 显式传
+  `toolchain: stable`。
 
 新建 tag 发布：
 
@@ -123,7 +138,13 @@ git tag v0.1.0 && git push origin v0.1.0
 
 - Linux（Pi 4，arm64）：`scripts/package-linux.sh` 生成 deb + AppImage；解包 deb 与
   运行 AppImage 的 `--smoke-frames` 均通过；`dpkg-deb -I/-c` 检查元数据与内容。
-- CI：三平台 `desktop-smoke` 与三平台打包任务（见工作流）；tag 发布流程。
+- CI：三平台 `desktop-smoke` 与三平台打包任务通过；`package-linux` 在 ubuntu-22.04
+  上构建并冒烟（保证 glibc 2.35 下限）。
+- macOS：复审者在真实 macOS 15.8.3（arm64）上验证了 CI 产物——ad-hoc 签名校验
+  通过、dmg 可挂载、应用可启动并运行 smoke、Finder 打开 `.nes` 触发
+  `SDL_EVENT_DROP_FILE` 并加载 ROM；未签名/未公证路径的 Gatekeeper 行为仍需
+  按下面的手动清单确认。
+- tag `v*` 的 release 流程尚未实际执行（首次发版时验证）。
 
 需要真机手动验收（尤其 macOS）：
 
@@ -135,18 +156,23 @@ git tag v0.1.0 && git push origin v0.1.0
 5. 检查数据目录（见上）下生成 `settings.json` 与 `saves/`。
 6. macOS 额外：`codesign --verify --deep --strict "NES Emulator.app"`、
    `spctl -a -vv "NES Emulator.app"`、`xcrun stapler validate *.dmg`（签名/公证构建）；
-   未签名构建确认右键“打开”可启动；确认 `~/Library/Application Support/NESEmulator/nes-app/`。
+   未公证构建确认可通过 系统设置 → 隐私与安全性 → 仍要打开（或 `xattr -dr
+   com.apple.quarantine`）启动；确认 `~/Library/Application Support/NESEmulator/nes-app/`。
 
 ## 已知限制
 
-- macOS CI 只构建 arm64（`macos-latest`）；`sdl3-sys` 从源码构建不支持在同一
-  主机交叉编译另一架构，Intel Mac 需在 x86_64 主机上运行
-  `TARGET=x86_64-apple-darwin bash scripts/package-macos.sh`；暂无 universal 包。
-- Windows 安装器未签名（SmartScreen 会提示）；只提供 x64 构建；安装器需要 Inno
-  Setup 6。Release 构建使用 GUI 子系统（不弹出控制台窗口）；`--help`/`--version`
-  的输出在 stdout 被重定向时可用，交互式控制台中不可见。
-- Linux deb 的 `Depends` 只有 `libc6`（SDL3 静态链接，X11/Wayland/GL/音频/手柄库
-  在运行时按需 dlopen），其余运行库列在 `Recommends`。
+- macOS CI 只构建 arm64（`macos-latest`）；同一主机交叉编译 x86_64 未验证，Intel
+  Mac 需在 x86_64 主机上运行 `TARGET=x86_64-apple-darwin bash scripts/package-macos.sh`；
+  暂无 universal 包。
+- Windows 安装器未签名（SmartScreen 会提示）；只提供 x64 构建，要求 Windows 10+
+  （`MinVersion=10.0`）；安装器需要 Inno Setup 6.3+。应用使用动态 MSVC CRT，
+  `vcruntime140.dll` 随 zip/安装器放在 exe 同目录（UCRT 在 Windows 10+ 内置）。
+  Release 构建使用 GUI 子系统（不弹出控制台窗口）；`--help`/`--version` 的输出在
+  stdout 被重定向时可用，交互式控制台中不可见。
+- Linux deb 的 `Depends` 只有 `libc6 (>= 2.35)`（SDL3 静态链接，X11/Wayland/GL/
+  音频/手柄库在运行时按需 dlopen），其余运行库与 `shared-mime-info`、
+  `desktop-file-utils` 列在 `Recommends`。deb/AppImage 在 Ubuntu 22.04 上构建，
+  Debian 12（glibc 2.36）及以上可用；更老的发行版需自行构建。
 - 不包含自动更新、崩溃报告、代码签名（Linux/Windows）与公证（未配置 Secrets 时）。
-- macOS 没有原生菜单栏（egui 窗口内 UI）；`Cmd+Q` 由窗口关闭/系统处理。
+- macOS 使用 SDL3 创建的原生应用菜单（含 Quit/`Cmd+Q`）；应用内 UI 由 egui 绘制。
 - 只关联 `.nes` 扩展名，不支持压缩包与 `.zip` 导入。

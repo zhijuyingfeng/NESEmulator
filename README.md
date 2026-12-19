@@ -27,6 +27,8 @@ bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 ```
 
 发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + `SHA256SUMS`）。
+产物要求：Linux glibc ≥ 2.35（在 Ubuntu 22.04 上构建）、Windows 10+ x64（随包携带
+`vcruntime140.dll`）、macOS 11+ arm64（Intel 需在 x86_64 主机上构建）。
 
 ## 测试 ROM
 

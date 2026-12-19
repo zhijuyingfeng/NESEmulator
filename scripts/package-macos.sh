@@ -30,6 +30,12 @@ if [ "$(uname -s)" != "Darwin" ]; then
     echo "error: package-macos.sh must run on macOS" >&2
     exit 1
 fi
+case "$VERSION" in
+    "" | *[!0-9A-Za-z._-]*)
+        echo "error: VERSION must contain only [0-9A-Za-z._-]: $VERSION" >&2
+        exit 1
+        ;;
+esac
 
 case "$TARGET" in
     aarch64-apple-darwin) ARCH=arm64 ;;
@@ -44,6 +50,10 @@ if [ "$SKIP_BUILD" != "1" ]; then
     cargo build --release -p nes-app --manifest-path "$ROOT/Cargo.toml" --target "$TARGET"
 fi
 BIN="$ROOT/target/$TARGET/release/nes-app"
+if [ ! -x "$BIN" ] && [ "$SKIP_BUILD" = "1" ] && [ -x "$ROOT/target/release/nes-app" ]; then
+    # Plain `cargo build --release` (no --target) output.
+    BIN="$ROOT/target/release/nes-app"
+fi
 if [ ! -x "$BIN" ]; then
     echo "error: missing binary: $BIN" >&2
     exit 1
@@ -59,31 +69,42 @@ sed "s/@VERSION@/$VERSION/g" "$ROOT/assets/macos/Info.plist.in" > "$APP/Contents
 cp "$ROOT/assets/icon/nes-app.icns" "$APP/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-# Optionally import a signing certificate into a temporary keychain.
+# Optionally import a signing certificate into a temporary keychain. The
+# original default keychain is restored and the p12 removed on exit.
 KEYCHAIN=""
+P12=""
+ORIGINAL_DEFAULT=""
 cleanup() {
     if [ -n "$KEYCHAIN" ]; then
+        if [ -n "$ORIGINAL_DEFAULT" ]; then
+            security default-keychain -s "$ORIGINAL_DEFAULT" >/dev/null 2>&1 || true
+        fi
         security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$P12" ]; then
+        rm -f "$P12"
     fi
 }
 trap cleanup EXIT
 if [ -n "${MACOS_CERTIFICATE:-}" ] && [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+    ORIGINAL_DEFAULT="$(security default-keychain 2>/dev/null | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
     KEYCHAIN="$OUTDIR/build.keychain-db"
-    echo "$MACOS_CERTIFICATE" | base64 -D > "$OUTDIR/cert.p12"
+    P12="$OUTDIR/cert.p12"
+    (umask 077 && echo "$MACOS_CERTIFICATE" | base64 -D > "$P12")
     security create-keychain -p "" "$KEYCHAIN"
     security default-keychain -s "$KEYCHAIN"
     security unlock-keychain -p "" "$KEYCHAIN"
-    security import "$OUTDIR/cert.p12" -k "$KEYCHAIN" -P "${MACOS_CERTIFICATE_PASSWORD:-}" \
+    security import "$P12" -k "$KEYCHAIN" -P "${MACOS_CERTIFICATE_PASSWORD:-}" \
         -T /usr/bin/codesign >/dev/null
     security set-key-partition-list -S apple-tool:,apple: -s -k "" "$KEYCHAIN" >/dev/null
-    rm -f "$OUTDIR/cert.p12"
+    rm -f "$P12"
+    P12=""
 fi
 
 SIGNED=0
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
     echo "signing with: $MACOS_SIGN_IDENTITY"
     codesign --force --deep --options runtime --timestamp \
-        --entitlements "$ROOT/assets/macos/entitlements.plist" \
         --sign "$MACOS_SIGN_IDENTITY" "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP"
     SIGNED=1
@@ -110,7 +131,8 @@ make_dmg() {
     hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$stage" -ov -format UDZO "$DMG"
     rm -rf "$stage"
     if [ "$SIGNED" = "1" ]; then
-        codesign --force --sign "$MACOS_SIGN_IDENTITY" "$DMG"
+        codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$DMG"
+        codesign --verify --verbose=2 "$DMG"
     fi
 }
 
@@ -124,7 +146,7 @@ notarize() {
     xcrun notarytool submit "$file" \
         --apple-id "$MACOS_NOTARY_APPLE_ID" \
         --team-id "$MACOS_NOTARY_TEAM_ID" \
-        --password "$MACOS_NOTARY_PASSWORD" \
+        --password "@env:MACOS_NOTARY_PASSWORD" \
         --wait
 }
 
@@ -151,7 +173,7 @@ fi
 if [ "$SIGNED" = "1" ]; then
     echo "signed (and notarized when credentials were provided)"
 else
-    echo "note: unsigned build (set MACOS_SIGN_IDENTITY to sign/notarize)"
+    echo "note: ad-hoc signed build, not notarized (set MACOS_SIGN_IDENTITY to sign/notarize)"
 fi
 echo "artifacts in $OUTDIR:"
 ls -l "$OUTDIR"

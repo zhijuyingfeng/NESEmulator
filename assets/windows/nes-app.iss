@@ -1,10 +1,11 @@
 ; Inno Setup script for the NES Emulator Windows installer.
-; Build with: ISCC.exe /DAppVersion=0.1.0 /DSourceExe=path\to\nes-app.exe /DOutDir=dist assets\windows\nes-app.iss
+; Build with: ISCC.exe /DAppVersion=0.1.0 /DSourceDir=path\to\staging /DOutDir=dist assets\windows\nes-app.iss
+; SourceDir must contain nes-app.exe, nes-app.ico and vcruntime140.dll.
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
-#ifndef SourceExe
-  #define SourceExe "..\..\target\release\nes-app.exe"
+#ifndef SourceDir
+  #define SourceDir "..\..\target\release"
 #endif
 #ifndef OutDir
   #define OutDir "..\..\dist\windows"
@@ -21,6 +22,8 @@ AppUpdatesURL=https://github.com/zhijuyingfeng/NESEmulator
 DefaultDirName={autopf}\NES Emulator
 DefaultGroupName=NES Emulator
 DisableProgramGroupPage=yes
+ChangesAssociations=yes
+MinVersion=10.0
 OutputDir={#OutDir}
 OutputBaseFilename=NES-Emulator-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\icon\nes-app.ico
@@ -41,8 +44,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "fileassoc"; Description: "Associate .nes files with NES Emulator"; GroupDescription: "File associations:"
 
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\icon\nes-app.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\nes-app.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\nes-app.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\NES Emulator"; Filename: "{app}\nes-app.exe"

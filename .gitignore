@@ -1,0 +1,6 @@
+# Rust build artifacts
+/target/
+
+# Third-party test ROMs (not redistributable; fetch locally)
+tests/roms/nestest.nes
+tests/roms/nestest.log

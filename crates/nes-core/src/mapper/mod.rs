@@ -59,6 +59,14 @@ pub trait MapperImpl: fmt::Debug + Send {
     /// Notification of a PPU A12 level change (used by MMC3).
     fn on_ppu_a12(&mut self, _high: bool, _ppu_cycle: u64) {}
 
+    /// Whether the mapper observes PPU A12 (MMC3 scanline counter).
+    ///
+    /// PPU skips A12 sampling and per-line sprite-table lookahead entirely
+    /// for boards that return false.
+    fn uses_ppu_a12(&self) -> bool {
+        false
+    }
+
     /// Serialize mapper-owned state (without the cartridge memories).
     ///
     /// The layout is versioned by [`Mapper::state_version`]; bump the version
@@ -200,6 +208,16 @@ impl MapperImpl for Mapper {
             Self::UxRom(m) => m.on_ppu_a12(high, ppu_cycle),
             Self::CnRom(m) => m.on_ppu_a12(high, ppu_cycle),
             Self::Mmc3(m) => m.on_ppu_a12(high, ppu_cycle),
+        }
+    }
+
+    fn uses_ppu_a12(&self) -> bool {
+        match self {
+            Self::Nrom(m) => m.uses_ppu_a12(),
+            Self::Mmc1(m) => m.uses_ppu_a12(),
+            Self::UxRom(m) => m.uses_ppu_a12(),
+            Self::CnRom(m) => m.uses_ppu_a12(),
+            Self::Mmc3(m) => m.uses_ppu_a12(),
         }
     }
 

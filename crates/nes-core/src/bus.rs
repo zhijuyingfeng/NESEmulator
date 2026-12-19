@@ -245,10 +245,18 @@ impl Bus {
             ppu_dot_accumulator,
             ..
         } = self;
-        *ppu_dot_accumulator += *ppu_rate_num;
-        while *ppu_dot_accumulator >= *ppu_rate_den {
-            *ppu_dot_accumulator -= *ppu_rate_den;
-            ppu.tick(mapper, cartridge);
+        if *ppu_rate_den == 1 {
+            // NTSC/Dendy: exactly 3 PPU dots per CPU cycle. Skip the
+            // accumulator loop entirely.
+            for _ in 0..*ppu_rate_num {
+                ppu.tick(mapper, cartridge);
+            }
+        } else {
+            *ppu_dot_accumulator += *ppu_rate_num;
+            while *ppu_dot_accumulator >= *ppu_rate_den {
+                *ppu_dot_accumulator -= *ppu_rate_den;
+                ppu.tick(mapper, cartridge);
+            }
         }
         apu.tick_cpu_cycle();
     }

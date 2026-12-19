@@ -253,6 +253,10 @@ impl MapperImpl for Mmc3 {
                 .is_some_and(|assert_cycle| ppu_cycle >= assert_cycle)
     }
 
+    fn uses_ppu_a12(&self) -> bool {
+        true
+    }
+
     fn on_ppu_a12(&mut self, high: bool, ppu_cycle: u64) {
         if high == self.a12_high {
             return;

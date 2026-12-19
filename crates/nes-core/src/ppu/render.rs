@@ -80,7 +80,7 @@ impl Ppu {
             self.build_background_line(mapper, cart);
             self.bg_line_valid = true;
         }
-        if self.mask & 0x10 != 0 {
+        if self.mask & 0x10 != 0 && self.sprite_count > 0 {
             self.build_sprite_line();
             self.sprite_line_valid = true;
         }

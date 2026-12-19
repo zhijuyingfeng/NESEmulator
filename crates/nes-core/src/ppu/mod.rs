@@ -192,77 +192,150 @@ impl Ppu {
     /// Advance one PPU dot.
     #[inline]
     pub(crate) fn tick(&mut self, mapper: &mut Mapper, cart: &mut Cartridge) {
+        let track_a12 = mapper.uses_ppu_a12();
+        // Fast path 1: invisible scanlines other than the pre-render line.
+        // Rendering is idle; only the VBlank flag at dot 1 and mapper A12
+        // observation of v remain.
+        if self.scanline >= 240 && self.scanline != self.pre_render_scanline() {
+            if self.scanline == self.vblank_scanline && self.dot == 1 {
+                self.frame_complete = true;
+                if self.suppress_vblank {
+                    self.suppress_vblank = false;
+                } else {
+                    self.status |= 0x80;
+                    self.update_nmi();
+                }
+            }
+            if track_a12 {
+                let a12 = self.v & 0x1000 != 0;
+                if a12 != self.a12 {
+                    self.a12 = a12;
+                    mapper.on_ppu_a12(a12, self.cycle);
+                }
+            }
+            self.cycle = self.cycle.wrapping_add(1);
+            self.dot += 1;
+            if self.dot >= 341 {
+                self.dot = 0;
+                self.scanline += 1;
+            }
+            return;
+        }
+
+        // Fast path 2: horizontal blanking of a visible line. Pixels are done
+        // (dots 1-256), so only OAMADDR forcing (257-320), mapper A12 sampling
+        // at fetch phases and the dot advance remain.
+        if self.scanline < 240 && self.dot > 257 {
+            let rendering_enabled = self.mask & 0x18 != 0;
+            if rendering_enabled {
+                if self.dot <= 320 {
+                    self.oam_addr = 0;
+                }
+                if track_a12 {
+                    let phase = self.dot.wrapping_sub(1) & 7;
+                    let a12 = if phase == 0 || phase == 4 {
+                        self.a12_level()
+                    } else {
+                        self.a12
+                    };
+                    if a12 != self.a12 {
+                        self.a12 = a12;
+                        mapper.on_ppu_a12(a12, self.cycle);
+                    }
+                }
+            } else if track_a12 {
+                let a12 = self.v & 0x1000 != 0;
+                if a12 != self.a12 {
+                    self.a12 = a12;
+                    mapper.on_ppu_a12(a12, self.cycle);
+                }
+            }
+            self.cycle = self.cycle.wrapping_add(1);
+            self.dot += 1;
+            if self.dot >= 341 {
+                self.dot = 0;
+                self.scanline += 1;
+            }
+            return;
+        }
+
         let rendering_enabled = self.mask & 0x18 != 0;
 
-        if self.scanline == self.vblank_scanline && self.dot == 1 {
-            // The frame boundary is independent of the $2002 VBL suppression
-            // race: a read on this exact dot suppresses status/NMI but the
-            // visible frame is still complete.
-            self.frame_complete = true;
-            if self.suppress_vblank {
-                self.suppress_vblank = false;
-            } else {
-                self.status |= 0x80;
-                self.update_nmi();
+        if self.scanline < 240 {
+            // Visible line, dots 0..=257 (dot > 257 is the HBlank fast path).
+            if self.dot == 0 {
+                self.begin_line(mapper, cart);
+            } else if self.dot <= 256 {
+                self.render_pixel(mapper, cart);
             }
+            if rendering_enabled {
+                if self.dot == 256 {
+                    self.increment_y();
+                } else if self.dot == 257 {
+                    self.copy_horizontal();
+                    self.oam_addr = 0;
+                    if track_a12 {
+                        self.sprite_a12 = self.sprite_tables_for_line((self.scanline + 1) as i16);
+                    }
+                }
+            }
+            if track_a12 {
+                let a12 = if rendering_enabled {
+                    let phase = self.dot.wrapping_sub(1) & 7;
+                    if phase == 0 || phase == 4 || self.dot == 0 {
+                        self.a12_level()
+                    } else {
+                        self.a12
+                    }
+                } else {
+                    self.a12_level()
+                };
+                if a12 != self.a12 {
+                    self.a12 = a12;
+                    mapper.on_ppu_a12(a12, self.cycle);
+                }
+            }
+            self.cycle = self.cycle.wrapping_add(1);
+            self.dot += 1;
+            return;
         }
-        if self.scanline == self.pre_render_scanline() && self.dot == 1 {
+
+        // Pre-render line: status clear at dot 1, vertical copy at 280-304,
+        // OAMADDR forcing at 257-320 and the odd-frame dot skip.
+        if self.dot == 1 {
             self.status &= !0xE0;
             self.update_nmi();
         }
-
-        if self.scanline < 240 && self.dot == 0 {
-            self.begin_line(mapper, cart);
-        }
-        if self.scanline < 240 && (1..=256).contains(&self.dot) {
-            self.render_pixel(mapper, cart);
-        }
-
-        if rendering_enabled && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
-        {
+        if rendering_enabled {
             if self.dot == 256 {
                 self.increment_y();
             } else if self.dot == 257 {
                 self.copy_horizontal();
-            } else if self.scanline == self.pre_render_scanline() && (280..=304).contains(&self.dot)
-            {
+            } else if (280..=304).contains(&self.dot) {
                 self.copy_vertical();
             }
             if (257..=320).contains(&self.dot) {
-                // OAMADDR is forced to 0 during the sprite tile loading interval.
                 self.oam_addr = 0;
             }
         }
-        if rendering_enabled
-            && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
-            && self.dot == 257
-        {
-            let next_line = if self.scanline == self.pre_render_scanline() {
-                0
-            } else {
-                self.scanline + 1
-            };
-            self.sprite_a12 = self.sprite_tables_for_line(next_line as i16);
+        if track_a12 && rendering_enabled && self.dot == 257 {
+            self.sprite_a12 = self.sprite_tables_for_line(0);
         }
-
-        // A12 only changes at the start of a fetch phase: dots where
-        // `(dot - 1) % 8` is 0 or 4 (background fetches, sprite fetches and
-        // the end of the fetch window at dot 337). While rendering is off, v
-        // can change on any dot via $2006/$2007, so evaluate every dot.
-        let active_rendering = self.scanline < 240 || self.scanline == self.pre_render_scanline();
-        let a12 = if rendering_enabled && active_rendering {
-            let phase = self.dot.wrapping_sub(1) & 7;
-            if phase == 0 || phase == 4 || self.dot == 0 {
-                self.a12_level()
+        if track_a12 {
+            let a12 = if rendering_enabled {
+                let phase = self.dot.wrapping_sub(1) & 7;
+                if phase == 0 || phase == 4 || self.dot == 0 {
+                    self.a12_level()
+                } else {
+                    self.a12
+                }
             } else {
-                self.a12
+                self.a12_level()
+            };
+            if a12 != self.a12 {
+                self.a12 = a12;
+                mapper.on_ppu_a12(a12, self.cycle);
             }
-        } else {
-            self.a12_level()
-        };
-        if a12 != self.a12 {
-            self.a12 = a12;
-            mapper.on_ppu_a12(a12, self.cycle);
         }
         self.cycle = self.cycle.wrapping_add(1);
         self.advance_dot(rendering_enabled);
@@ -325,6 +398,7 @@ impl Ppu {
         tables
     }
 
+    #[inline]
     #[inline]
     fn advance_dot(&mut self, rendering_enabled: bool) {
         // On odd frames the pre-render scanline is one dot shorter when

@@ -39,7 +39,7 @@ impl InputSource for SdlGamepad<'_> {
         self.map
             .gamepad
             .iter()
-            .any(|(mapped, physical)| *mapped == button && self.gamepad.button(physical.sdl()))
+            .any(|binding| binding.button == button && self.gamepad.button(binding.physical.sdl()))
     }
 }
 
@@ -54,18 +54,14 @@ pub fn buttons_from_sources(keyboard: &dyn InputSource, gamepad: &dyn InputSourc
     buttons
 }
 
-/// Holds an opened SDL gamepad and the device id it was opened from.
+/// Holds an opened SDL gamepad.
 pub struct GamepadSlot {
     pub gamepad: Option<sdl3::gamepad::Gamepad>,
-    pub device_id: Option<sdl3::joystick::JoystickId>,
 }
 
 impl GamepadSlot {
     pub fn new() -> Self {
-        Self {
-            gamepad: None,
-            device_id: None,
-        }
+        Self { gamepad: None }
     }
 
     /// Scan SDL's gamepad list and open the first available controller.
@@ -81,11 +77,9 @@ impl GamepadSlot {
             return;
         }
         self.gamepad = None;
-        self.device_id = None;
         if let Ok(ids) = subsystem.gamepads() {
             for id in ids {
                 if let Ok(gamepad) = subsystem.open(id) {
-                    self.device_id = Some(id);
                     self.gamepad = Some(gamepad);
                     break;
                 }

@@ -25,11 +25,13 @@ egui UI（`egui-sdl3`，glow 后端），一套代码覆盖桌面/移动/Web/鸿
   `paint` 呈现。
 - 渲染器用 `Renderer::FALLBACK_CHAIN`（GLES3 → GL32 → SDL 2D renderer）；
   SDL3 的 Canvas/GL 后端已启用，wgpu 后端暂不启用。
-- 音频用 `SDL_AudioStream`（f32 立体声，核心单声道复制左右声道），队列上限
-  0.35 秒，超限清空以限制延迟；无设备时自动降级静音。
+- 音频用 `SDL_AudioStream`（应用侧 f32 立体声、采样率与核心一致；核心单声道复制
+  左右声道，SDL 负责转换到硬件格式），队列上限 0.35 秒，超限清空以限制延迟；
+  无设备时自动降级静音。设备通过 `SDL_OpenAudioDeviceStream` 的默认播放设备打开，
+  由流拥有并在销毁时关闭。
 - 手柄用 SDL3 Gamepad 轮询（约 1 秒刷新设备列表），键位/手柄映射存在应用设置中。
-- 文件对话框用 `SDL_ShowOpenFileDialog`；回调通过 SDL 事件循环投递，用 mpsc
-  通道把选中的路径交回 UI 线程。
+- 文件对话框用 `SDL_ShowOpenFileDialog`；回调可能在 SDL 事件循环中或由平台线程
+  调用，用 mpsc 通道把结果（成功/取消/错误）交回 UI 线程处理。
 - 设置用 JSON（`serde_json`）写入 `SDL_GetPrefPath("NESEmulator", "nes-app")`；
   存档按 ROM 内容 FNV-1a 哈希 + 槽号存放在其 `saves/` 目录。
 - SDL3 以 `sdl3-bundled`（从源码构建）+ `sdl3-static-link` 方式静态编译，避免

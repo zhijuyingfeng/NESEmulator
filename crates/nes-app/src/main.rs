@@ -50,6 +50,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 let count: u32 = value
                     .parse()
                     .map_err(|_| format!("invalid --smoke-frames value: {value}"))?;
+                if count == 0 {
+                    return Err("--smoke-frames must be at least 1".into());
+                }
                 parsed.smoke_frames = Some(count);
             }
             other if other.starts_with('-') => {
@@ -73,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.version {
-        println!("nes-app {}", nes_core::VERSION);
+        println!("nes-app {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -100,9 +103,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         &Renderer::FALLBACK_CHAIN,
     )
-    .map_err(|error| format!("no usable renderer: {error}"))?;
+    .map_err(|error| format!("could not create the window/renderer: {error}"))?;
     let mut event_pump = sdl.event_pump()?;
     let mut app = NesApp::new(settings, dirs, &sdl);
+    if args.smoke_frames.is_some() {
+        app.set_smoke_mode();
+    }
     if let Some(path) = &args.rom {
         app.open_initial_rom(path);
     } else {
@@ -181,8 +187,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             run_time.as_secs_f64() * 1000.0,
             paint_time.as_secs_f64() * 1000.0,
         );
-        if !app.has_rom() || app.emulated_frames() == 0 {
-            return Err("smoke test did not run any emulated frames".into());
+        let expected = u64::from(smoke.unwrap_or(0));
+        if !app.has_rom() || app.emulated_frames() != expected {
+            return Err(format!(
+                "smoke test expected {expected} emulated frames, got {}",
+                app.emulated_frames()
+            )
+            .into());
         }
     }
 
@@ -212,6 +223,7 @@ mod tests {
         assert!(parse_args(strings(&["--bogus"])).is_err());
         assert!(parse_args(strings(&["--smoke-frames"])).is_err());
         assert!(parse_args(strings(&["--smoke-frames", "x"])).is_err());
+        assert!(parse_args(strings(&["--smoke-frames", "0"])).is_err());
         assert!(parse_args(strings(&["a.nes", "b.nes"])).is_err());
     }
 

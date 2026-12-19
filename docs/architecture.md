@@ -289,7 +289,7 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - 音频缓冲上限为 2 秒采样，宿主长期不 drain 时丢弃最旧样本；`Emulator::new`
   把 `sample_rate` 归一化到 `1..=768000`，`load_state` 同样校验该范围。
 - `Mapper: Send`，因此 `Emulator`、`Bus`、`Cpu` 均为 `Send`，可移入独立线程或
-  `Arc<Mutex<_>>`（F0 音频线程需要）。
+  `Arc<Mutex<_>>`（F0 前端目前在主线程使用；后续音频线程或 Web Worker 可直接利用）。
 - workspace 的 release profile 启用 `lto = "thin"` 与 `codegen-units = 1`。
 - core v0.1 稳定 API 面见上文；`docs/core-v0.1.md` 汇总验收结果与已记录差异。
 
@@ -304,13 +304,18 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   `audio.rs` SDL3 音频流（单声道→立体声，队列上限 0.35 s，超限清空）；
   `input.rs` 键盘/Gamepad 映射；`settings.rs` JSON 设置与 `SDL_GetPrefPath` 数据目录。
 - 输入映射：默认键盘 方向键/Z/X/Enter/Tab，默认 Gamepad South/East/Back/Start/D-pad；
-  可在 Controls 页重绑定并恢复默认。
+  可在 Controls 页重绑定并恢复默认。快捷键键位（F1/F5/F9/F11）不可绑定为游戏键。
+- 音频：`SDL_AudioStream` 以应用侧 f32 立体声（采样率与核心一致）为源格式，由 SDL
+  转换到硬件格式；队列超过 0.35 秒时清空以限制延迟。
 - 存档：每 ROM 6 个槽，路径 `saves/<ROM FNV-1a 64>-slot<N>.state`，内容为 core v4
-  存档；读档失败不破坏当前运行状态。
+  存档；读档失败不破坏当前运行状态。设置与存档使用临时文件 + 重命名原子写入。
+- 设置 JSON：`settings.json`，部分/旧文件由 serde 默认值补全并钳制；暂停状态不持久化
+  （加载 ROM 总是从运行状态开始）。
 - 快捷键：Ctrl+O 打开、F5/F9 快速存/读档（槽 1）、F11 全屏、Ctrl+R 重置、
   Ctrl+P 暂停、F1 About。
-- 性能：核心帧耗时在 Game 页与顶栏以 ms/frame 显示；UI 固定 60 Hz 循环，
-  `--smoke-frames` 在 dummy 驱动下用于 CI 冒烟。
+- 性能：核心帧耗时与 FPS 在顶栏以 ms/frame 显示；UI 固定 60 Hz 循环，
+  `--smoke-frames N` 在 dummy 驱动下用于 CI 冒烟（确定性地每个 UI 帧推进一个
+  模拟帧，断言 `emulated_frames == N`，并在结束时做一次槽 6 的存档/读档字节往返）。
 - 限制见 [f0-desktop.md](./f0-desktop.md)。
 
 ## 无头工具

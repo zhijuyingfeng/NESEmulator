@@ -14,9 +14,8 @@ const MAX_QUEUED_SECONDS: f32 = 0.35;
 
 pub struct AudioOutput {
     stream: AudioStreamOwner,
-    /// Actual rate the stream was configured with.
+    /// App-side sample rate of the stream (matches the core's output rate).
     pub sample_rate: u32,
-    silent: bool,
     total_samples: u64,
 }
 
@@ -29,16 +28,17 @@ impl AudioOutput {
             channels: Some(2),
             format: Some(AudioFormat::f32_sys()),
         };
-        let device = subsystem.open_playback_device(&spec).ok()?;
+        // SDL_OpenAudioDeviceStream opens the default playback device and
+        // creates a stream that owns it (closing the stream closes the device).
         // Pass the spec explicitly: the stream's app-side (input) format is
         // then f32 stereo at `sample_rate`, and SDL converts to the device's
         // hardware format internally. `queued_bytes()` is in this input format.
+        let device = subsystem.default_playback_device();
         let stream = device.open_device_stream(Some(&spec)).ok()?;
         stream.resume().ok()?;
         Some(Self {
             stream,
             sample_rate: sample_rate.max(1),
-            silent: false,
             total_samples: 0,
         })
     }
@@ -48,19 +48,13 @@ impl AudioOutput {
         if samples.is_empty() {
             return;
         }
-        let volume = if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if volume == 0.0 {
-            self.silent = true;
-            // Push silence so any queued sound finishes rather than loops.
-            self.push_stereo(samples.iter().map(|_| 0.0f32));
-            return;
-        }
-        self.silent = false;
+        let volume = sanitize_volume(volume);
         self.push_stereo(samples.iter().map(|&sample| sample * volume));
+    }
+
+    /// Drop any queued audio (used when switching ROMs or loading a state).
+    pub fn clear(&mut self) {
+        let _ = self.stream.clear();
     }
 
     fn push_stereo(&mut self, mono: impl Iterator<Item = f32>) {
@@ -94,6 +88,15 @@ impl AudioOutput {
     }
 }
 
+/// Clamp a user-supplied volume to [0, 1]; non-finite values mute.
+fn sanitize_volume(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Duplicate mono samples to stereo, clamping to [-1, 1] and mapping
 /// non-finite samples to silence.
 fn interleave_mono(mono: impl Iterator<Item = f32>) -> Vec<f32> {
@@ -120,7 +123,7 @@ impl std::fmt::Debug for AudioOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AudioOutput")
             .field("sample_rate", &self.sample_rate)
-            .field("silent", &self.silent)
+            .field("total_samples", &self.total_samples)
             .finish()
     }
 }
@@ -137,6 +140,15 @@ mod tests {
         assert_eq!(&out[2..4], &[-1.0, -1.0]);
         assert_eq!(&out[4..6], &[0.0, 0.0]);
         assert_eq!(&out[6..8], &[0.25, 0.25]);
+    }
+
+    #[test]
+    fn volume_is_clamped_and_non_finite_mutes() {
+        assert_eq!(sanitize_volume(0.5), 0.5);
+        assert_eq!(sanitize_volume(-1.0), 0.0);
+        assert_eq!(sanitize_volume(2.0), 1.0);
+        assert_eq!(sanitize_volume(f32::NAN), 0.0);
+        assert_eq!(sanitize_volume(f32::INFINITY), 0.0);
     }
 
     #[test]

@@ -14,8 +14,8 @@ use nes_core::{Buttons, Emulator, EmulatorConfig, Frame};
 use crate::audio::AudioOutput;
 use crate::input::{GamepadSlot, apply_input};
 use crate::settings::{
-    AppSettings, DataDirs, GameKey, GamepadButtonName, KeyMap, PadButton, RegionSetting,
-    default_gamepad, default_keyboard,
+    AppSettings, DataDirs, GameKey, GamepadBinding, GamepadButtonName, KeyMap, PadButton,
+    RegionSetting, atomic_write,
 };
 
 /// Tabs shown in the side panel.
@@ -56,7 +56,9 @@ pub struct NesApp {
     audio_subsystem: Option<sdl3::AudioSubsystem>,
     audio_error: Option<String>,
     audio_scratch: Vec<f32>,
+    state_scratch: Vec<u8>,
     gamepad: GamepadSlot,
+    gamepad_error: Option<String>,
     gamepad_subsystem: Option<sdl3::GamepadSubsystem>,
     gamepad_scan_counter: u32,
 
@@ -72,11 +74,12 @@ pub struct NesApp {
     fps: f32,
 
     paused: bool,
+    smoke_mode: bool,
     tab: Tab,
     capture: Option<Capture>,
     capture_armed_at: Option<Instant>,
     status: Option<Toast>,
-    open_dialog: Option<Receiver<Option<PathBuf>>>,
+    open_dialog: Option<Receiver<Result<Option<PathBuf>, String>>>,
     show_about: bool,
     fullscreen: bool,
     running: bool,
@@ -88,7 +91,6 @@ impl NesApp {
     pub fn new(settings: AppSettings, dirs: DataDirs, sdl: &sdl3::Sdl) -> Self {
         let mut settings = settings;
         settings.clamp();
-        let paused = settings.paused;
         let fullscreen = settings.fullscreen;
         let mut app = Self {
             emulator: None,
@@ -104,7 +106,9 @@ impl NesApp {
             audio_subsystem: None,
             audio_error: None,
             audio_scratch: Vec::new(),
+            state_scratch: Vec::new(),
             gamepad: GamepadSlot::new(),
+            gamepad_error: None,
             gamepad_subsystem: None,
             gamepad_scan_counter: 0,
             frame_accumulator: 0.0,
@@ -114,7 +118,8 @@ impl NesApp {
             fps_window_start: Instant::now(),
             fps_window_frames: 0,
             fps: 0.0,
-            paused,
+            paused: false,
+            smoke_mode: false,
             tab: Tab::Game,
             capture: None,
             capture_armed_at: None,
@@ -139,15 +144,20 @@ impl NesApp {
                 self.gamepad.refresh(self.gamepad_subsystem.as_ref());
             }
             Err(error) => {
-                self.audio_error = Some(format!("gamepad subsystem: {error}"));
+                self.gamepad_error = Some(format!("gamepad subsystem: {error}"));
             }
         }
-        if let Ok(audio) = sdl.audio() {
-            match AudioOutput::open(&audio, self.settings.sample_rate) {
-                Some(output) => self.audio = Some(output),
-                None => self.audio_error = Some("no audio playback device available".to_owned()),
+        match sdl.audio() {
+            Ok(audio) => {
+                match AudioOutput::open(&audio, self.settings.sample_rate) {
+                    Some(output) => self.audio = Some(output),
+                    None => {
+                        self.audio_error = Some("no audio playback device available".to_owned())
+                    }
+                }
+                self.audio_subsystem = Some(audio);
             }
-            self.audio_subsystem = Some(audio);
+            Err(error) => self.audio_error = Some(format!("audio subsystem: {error}")),
         }
     }
 
@@ -174,6 +184,12 @@ impl NesApp {
 
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// Deterministic smoke mode: one emulated frame per UI frame, never paused.
+    pub fn set_smoke_mode(&mut self) {
+        self.smoke_mode = true;
+        self.paused = false;
     }
 
     pub fn has_rom(&self) -> bool {
@@ -266,6 +282,10 @@ impl NesApp {
     }
 
     pub fn request_open_dialog(&mut self, ctx: &Context) {
+        if self.open_dialog.is_some() {
+            self.set_status("file dialog is already open");
+            return;
+        }
         let (sender, receiver) = mpsc::channel();
         self.open_dialog = Some(receiver);
         let filters = [sdl3::dialog::DialogFileFilter {
@@ -278,8 +298,11 @@ impl NesApp {
             false,
             None::<&sdl3::video::Window>,
             Box::new(move |files, _filter| {
-                let selected = files.ok().and_then(|mut paths| paths.drain(..).next());
-                let _ = sender.send(selected);
+                let outcome = match files {
+                    Ok(mut paths) => Ok(paths.drain(..).next()),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = sender.send(outcome);
             }),
         );
         if let Err(error) = result {
@@ -296,16 +319,18 @@ impl NesApp {
         });
     }
 
-    fn load_rom(&mut self, path: &Path) {
+    /// Load a ROM; returns false (keeping the current machine running) on
+    /// failure.
+    fn load_rom(&mut self, path: &Path) -> bool {
         let rom = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.rom_error = Some(format!("{}: {error}", path.display()));
-                return;
+                return false;
             }
         };
-        // Match the core's sample rate to the device's actual rate so the
-        // SDL audio stream needs no resampling.
+        // The SDL audio stream's app-side format is f32 stereo at the rate
+        // the core is configured with, so no resampling happens on our side.
         let config = EmulatorConfig {
             region: self.settings.region.to_region(),
             sample_rate: self.audio_rate().unwrap_or(self.settings.sample_rate),
@@ -314,11 +339,18 @@ impl NesApp {
             Ok(emulator) => {
                 self.rom_hash = crate::settings::rom_hash(&rom);
                 self.emulator = Some(emulator);
-                self.rom_path = Some(path.to_path_buf());
+                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                self.rom_path = Some(canonical.clone());
                 self.rom_error = None;
-                self.settings.recent_rom = Some(path.to_path_buf());
+                self.settings.recent_rom = Some(canonical);
                 self.settings_dirty = true;
-                self.paused = self.settings.paused;
+                // Loading a ROM always starts running (no blank paused frame)
+                // and drops the previous ROM's picture and queued audio.
+                self.paused = false;
+                self.texture = None;
+                if let Some(audio) = &mut self.audio {
+                    audio.clear();
+                }
                 self.frame_accumulator = 0.0;
                 self.frame_count = 0;
                 self.fps_window_start = Instant::now();
@@ -329,18 +361,20 @@ impl NesApp {
                     .unwrap_or("ROM");
                 self.pending_title = Some(format!("NES Emulator - {name}"));
                 self.set_status(&format!("loaded {}", path.display()));
+                true
             }
             Err(error) => {
                 self.rom_error = Some(format!("{}: {error}", path.display()));
+                false
             }
         }
     }
 
-    fn restart_for_settings(&mut self) {
+    fn restart_for_settings(&mut self) -> bool {
         let Some(path) = self.rom_path.clone() else {
-            return;
+            return true;
         };
-        self.load_rom(&path);
+        self.load_rom(&path)
     }
 
     fn reset(&mut self) {
@@ -402,6 +436,11 @@ impl NesApp {
             self.last_tick = Instant::now();
             return;
         }
+        if self.smoke_mode {
+            // Deterministic smoke test: one emulated frame per UI frame.
+            self.step_frame(ctx);
+            return;
+        }
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f64();
         self.last_tick = now;
@@ -422,12 +461,10 @@ impl NesApp {
             return;
         };
         let path = self.dirs.save_path(self.rom_hash, slot);
-        let bytes = emulator.save_state();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&path, &bytes) {
-            Ok(()) => self.set_status(&format!("saved slot {slot} ({} bytes)", bytes.len())),
+        emulator.save_state_into(&mut self.state_scratch);
+        let len = self.state_scratch.len();
+        match atomic_write(&path, &self.state_scratch) {
+            Ok(()) => self.set_status(&format!("saved slot {slot} ({len} bytes)")),
             Err(error) => self.set_status(&format!("save failed: {error}")),
         }
     }
@@ -451,12 +488,16 @@ impl NesApp {
             Ok(()) => {
                 let config = *self.emulator.as_ref().expect("checked above").config();
                 self.settings.region = RegionSetting::from_region(config.region);
+                self.settings.sample_rate = config.sample_rate;
                 self.settings_dirty = true;
                 if self
                     .audio_rate()
                     .is_some_and(|rate| rate != config.sample_rate)
                 {
                     self.reopen_audio(config.sample_rate);
+                }
+                if let Some(audio) = &mut self.audio {
+                    audio.clear();
                 }
                 self.set_status(&format!("loaded slot {slot}"));
             }
@@ -493,8 +534,6 @@ impl NesApp {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::P)) {
             self.paused = !self.paused;
-            self.settings.paused = self.paused;
-            self.settings_dirty = true;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F1)) {
             self.show_about = !self.show_about;
@@ -502,12 +541,26 @@ impl NesApp {
     }
 
     fn poll_open_dialog(&mut self) {
-        if let Some(receiver) = &self.open_dialog
-            && let Ok(maybe_path) = receiver.try_recv()
-        {
-            self.open_dialog = None;
-            if let Some(path) = maybe_path {
+        let Some(receiver) = &self.open_dialog else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(Some(path))) => {
+                self.open_dialog = None;
                 self.load_rom(&path);
+            }
+            Ok(Ok(None)) => {
+                // Canceled by the user.
+                self.open_dialog = None;
+            }
+            Ok(Err(error)) => {
+                self.open_dialog = None;
+                self.set_status(&format!("file dialog failed: {error}"));
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.open_dialog = None;
+                self.set_status("file dialog closed without a result");
             }
         }
     }
@@ -588,9 +641,14 @@ impl NesApp {
                         .keys
                         .gamepad
                         .iter_mut()
-                        .find(|(b, _)| *b == button)
+                        .find(|binding| binding.button == button)
                     {
-                        entry.1 = *found;
+                        entry.physical = *found;
+                    } else {
+                        self.settings.keys.gamepad.push(GamepadBinding {
+                            button,
+                            physical: *found,
+                        });
                     }
                     self.settings_dirty = true;
                     self.capture = None;
@@ -648,11 +706,16 @@ impl NesApp {
 
         if self.settings_dirty {
             self.settings_dirty = false;
-            if let Err(error) = self.dirs.ensure() {
-                self.settings_error = Some(format!("{error}"));
-            } else if let Err(error) = self.settings.save(&self.dirs.settings_path()) {
-                self.settings_error = Some(format!("save settings: {error}"));
-            }
+            let result = self
+                .dirs
+                .ensure()
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    self.settings
+                        .save(&self.dirs.settings_path())
+                        .map_err(|error| format!("save settings: {error}"))
+                });
+            self.settings_error = result.err();
         }
     }
 }
@@ -676,8 +739,6 @@ impl NesApp {
                 let label = if self.paused { "Resume" } else { "Pause" };
                 if ui.add_enabled(has_rom, egui::Button::new(label)).clicked() {
                     self.paused = !self.paused;
-                    self.settings.paused = self.paused;
-                    self.settings_dirty = true;
                 }
                 if ui
                     .add_enabled(has_rom, egui::Button::new("Reset"))
@@ -775,6 +836,9 @@ impl NesApp {
         } else if self.audio.is_some() {
             ui.label("Audio: active");
         }
+        if let Some(error) = &self.gamepad_error {
+            ui.label(format!("Gamepad: {error}"));
+        }
     }
 
     fn video_tab(&mut self, ui: &mut egui::Ui) {
@@ -785,7 +849,10 @@ impl NesApp {
         }
         if self.settings.region != before {
             self.settings_dirty = true;
-            self.restart_for_settings();
+            if !self.restart_for_settings() {
+                // The reload failed; keep pacing consistent with the old ROM.
+                self.settings.region = before;
+            }
         }
         ui.separator();
         ui.label("Scaling");
@@ -851,7 +918,9 @@ impl NesApp {
             });
         ui.separator();
         ui.label("Gamepad");
-        if let Some(name) = self.gamepad.name() {
+        if let Some(error) = &self.gamepad_error {
+            ui.label(format!("Gamepad subsystem: {error}"));
+        } else if let Some(name) = self.gamepad.name() {
             ui.label(format!("Device: {name}"));
         } else {
             ui.label("No gamepad connected");
@@ -865,8 +934,8 @@ impl NesApp {
                         .keys
                         .gamepad
                         .iter()
-                        .find(|(b, _)| *b == button)
-                        .map(|(_, physical)| *physical);
+                        .find(|binding| binding.button == button)
+                        .map(|binding| binding.physical);
                     let capture = matches!(self.capture, Some(Capture::Gamepad(b)) if b == button);
                     let label = if capture {
                         "press a button...".to_owned()
@@ -890,20 +959,7 @@ impl NesApp {
             });
         ui.separator();
         if ui.button("Restore defaults").clicked() {
-            self.settings.keys = KeyMap {
-                keyboard: default_keyboard(),
-                gamepad: PadButton::ALL
-                    .iter()
-                    .map(|&button| {
-                        let physical = default_gamepad()
-                            .iter()
-                            .find(|(_, mapped)| *mapped == button)
-                            .map(|(physical, _)| *physical)
-                            .unwrap_or(GamepadButtonName::South);
-                        (button, physical)
-                    })
-                    .collect(),
-            };
+            self.settings.keys = KeyMap::default();
             self.settings_dirty = true;
             self.capture = None;
         }
@@ -950,7 +1006,18 @@ impl NesApp {
     fn about_tab(&mut self, ui: &mut egui::Ui) {
         ui.label(format!("NES Emulator {}", nes_core::VERSION));
         ui.label("Core v0.1 (C0-C5).");
-        ui.label("Controls: Z=A, X=B, Enter=Start, Tab=Select, arrows=D-pad.");
+        ui.label("Controls (keyboard):");
+        for button in PadButton::ALL {
+            let key = self
+                .settings
+                .keys
+                .keyboard
+                .iter()
+                .find(|binding| binding.button == button)
+                .map(|binding| binding.key.name())
+                .unwrap_or("unbound");
+            ui.label(format!("  {} = {}", button.name(), key));
+        }
         ui.label("Shortcuts: Ctrl+O open, F5 quick save, F9 quick load, F11 fullscreen,");
         ui.label("Ctrl+R reset, Ctrl+P pause, F1 about.");
     }
@@ -980,6 +1047,13 @@ impl NesApp {
                 return;
             }
             let Some(texture) = &self.texture else {
+                ui.centered_and_justified(|ui| {
+                    ui.label(if self.paused {
+                        "Paused - press Resume to draw the first frame"
+                    } else {
+                        "Starting..."
+                    });
+                });
                 return;
             };
             let avail = ui.available_size();

@@ -103,7 +103,8 @@ jobs:
             libxss-dev libxtst-dev libxfixes-dev libxinerama-dev libxdamage-dev \
             libxrender-dev libx11-xcb-dev libxmu-dev libxt-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols \
-            libgl1-mesa-dev libegl1-mesa-dev
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libibus-1.0-dev
       - name: Clippy (desktop app)
         run: cargo clippy -p nes-app --all-targets -- -D warnings
       - name: Test (desktop app)

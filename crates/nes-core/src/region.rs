@@ -101,5 +101,6 @@ mod tests {
         assert_eq!(Region::Dendy.ppu_clock_hz(), 5_320_344);
         assert!((Region::Ntsc.frames_per_second() - 60.0988).abs() < 0.01);
         assert!((Region::Pal.frames_per_second() - 50.0070).abs() < 0.01);
+        assert!((Region::Dendy.frames_per_second() - 50.0070).abs() < 0.01);
     }
 }

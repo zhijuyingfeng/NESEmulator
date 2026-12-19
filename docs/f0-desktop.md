@@ -47,8 +47,11 @@ Linux 上从源码构建 SDL3 需要 CMake 与 X11/Wayland 开发头文件，例
 
 ```bash
 sudo apt-get install -y cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-  libxi-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev wayland-protocols \
-  libgl1-mesa-dev libegl1-mesa-dev
+  libxi-dev libxss-dev libxtst-dev libxfixes-dev libxinerama-dev libxdamage-dev \
+  libxrender-dev libx11-xcb-dev libxmu-dev libxt-dev \
+  libwayland-dev libxkbcommon-dev wayland-protocols \
+  libgl1-mesa-dev libegl1-mesa-dev \
+  libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libibus-1.0-dev
 ```
 
 没有 root 权限时，可把 CMake 与上述 `-dev` 包解压到用户目录（如
@@ -58,11 +61,19 @@ sudo apt-get install -y cmake libx11-dev libxext-dev libxrandr-dev libxcursor-de
 export PATH="$HOME/.local/opt/cmake-3.31.6-linux-aarch64/bin:$PATH"
 export PKG_CONFIG_PATH="$HOME/.local/sysroot/usr/lib/aarch64-linux-gnu/pkgconfig:$HOME/.local/sysroot/usr/share/pkgconfig"
 export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
+export PKG_CONFIG_SYSROOT_DIR="$HOME/.local/sysroot"
 export CMAKE_PREFIX_PATH="$HOME/.local/sysroot/usr"
+# CMake 的 FindALSA 等直接按库名查找；把多架构 lib 目录链接到 sysroot/usr/lib。
+# 只解压 -dev 包时 lib*.so 可能指向不存在的运行库，需要改指到系统的 lib*.so.N。
+for f in "$HOME/.local/sysroot/usr/lib/aarch64-linux-gnu/"*.so; do
+  ln -sf "aarch64-linux-gnu/$(basename "$f")" "$HOME/.local/sysroot/usr/lib/$(basename "$f")"
+done
 ```
 
 `cargo build -p nes-app`（debug）与 `cargo build --release -p nes-app` 都需要这些
-环境变量；首次构建 SDL3/egui 较慢（Pi 4 上 release 约 10 分钟量级）。
+环境变量；首次构建 SDL3/egui 较慢（Pi 4 上 release 约 10 分钟量级）。修改 sysroot
+或开发包后需要删除 `target/*/build/sdl3-sys` 让 SDL3 重新配置/编译（CMake 会缓存
+上一次探测结果）。
 
 ## 运行
 
@@ -74,39 +85,44 @@ cargo run --release -p nes-app -- --help
 无显示/音频环境下的冒烟模式（CI 使用）：
 
 ```bash
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy NES_APP_DATA_DIR="$(mktemp -d)" \
   ./target/release/nes-app --smoke-frames 120 tests/roms/nestest.nes
-# smoke: ui_frames=120 emulated_frames=... rom_loaded=true texture=true audio_samples=... renderer=Canvas
+# smoke: ui_frames=120 emulated_frames=120 rom_loaded=true texture=true audio_samples=... renderer=Canvas
 ```
 
-`--smoke-frames N` 不按 60 Hz 休眠，运行 N 个 UI 帧后打印统计并退出；未加载 ROM
-或未执行任何模拟帧时返回非 0。dummy 视频驱动下渲染器自动回退到 SDL 软件
-renderer（`renderer=Canvas`）。冒烟结束前还会对槽 6 执行一次“写存档 → 读档 →
-重新序列化并与写前字节比较”的往返检查（`save_slot_bytes` 为存档大小）。
+`--smoke-frames N`（N ≥ 1）不按 60 Hz 休眠，运行 N 个 UI 帧后打印统计并退出；
+冒烟模式下每个 UI 帧确定性推进一个模拟帧（不依赖 wall-clock），断言
+`emulated_frames == N`，未加载 ROM 时返回非 0。dummy 视频驱动下渲染器自动回退到
+SDL 软件 renderer（`renderer=Canvas`）。冒烟结束前还会对槽 6 执行一次“写存档 →
+读档 → 重新序列化并与写前字节比较”的往返检查（`save_slot_bytes` 为存档大小）。
 `NES_APP_DATA_DIR` 可把设置/存档目录重定向到临时目录，避免污染用户配置。
 
 Pi 4 release 实测（nestest，dummy 视频/音频，120 个 UI 帧）：
 
 ```text
-smoke: ui_frames=120 emulated_frames=243 rom_loaded=true texture=true
-       audio_samples=194016 renderer=Canvas save_slot_bytes=14902
-       events_ms=4 run_ms=1880 paint_ms=2034
+smoke: ui_frames=120 emulated_frames=120 rom_loaded=true texture=true
+       audio_samples=95778 renderer=Canvas save_slot_bytes=14900
+       events_ms=4 run_ms=970 paint_ms=2050
 ```
 
-`run_ms` 含核心 243 帧、纹理上传和音频 drain（约 7.7 ms/帧，其中核心约
+`run_ms` 含核心 120 帧、纹理上传和音频 drain（约 8 ms/帧，其中核心约
 6.9 ms）；`paint_ms` 是 SDL 软件 renderer 在 dummy 驱动上的绘制成本（约
-17 ms/帧），真机有 GLES3/GL 时使用 glow 后端，远低于此值。
+17 ms/帧），真机有 GLES3/GL 时使用 glow 后端，远低于此值。构建时若系统没有
+ALSA/PulseAudio 开发包，SDL3 会静默关闭对应后端（只剩 dummy）；发布构建应确认
+二进制包含目标平台的音频驱动。
 
 ## 测试
 
 `cargo test -p nes-app` 覆盖：
 
-- 设置 JSON 往返、缺省字段补全与越界值钳制；
-- 键盘/手柄默认映射完整性、每个 NES 按键都有手柄映射；
+- 设置 JSON 往返、顶层与嵌套缺省字段补全、越界值钳制、原子写入无残留临时文件；
+- 默认键盘映射覆盖全部 8 个按键且键位互不重复；手柄映射每个按键都有条目；
+  部分手柄映射会被补全；快捷键键位（F1/F5/F9）不可绑定；
 - 存档路径按 ROM 哈希与槽号稳定区分；
 - 键盘与手柄输入合并、空输入；
-- 音频单声道→立体声交错、音量/非有限值处理、0.35 秒队列上限判定；
-- 命令行参数解析（ROM、`--smoke-frames`、`--help`/`--version`、非法参数）。
+- 音频单声道→立体声交错（含 NaN/越界样本）、音量钳制/非有限值静音、0.35 秒队列
+  上限判定；
+- 命令行参数解析（ROM、`--smoke-frames`（必须 ≥1）、`--help`/`--version`、非法参数）。
 
 外部验证：
 
@@ -124,6 +140,12 @@ smoke: ui_frames=120 emulated_frames=243 rom_loaded=true texture=true
   仅使用 SDL 默认映射 + 应用内固定按键表；不支持摇杆模拟 D-pad/连发/震动。
 - 无触屏虚拟手柄（移动端阶段再加）。
 - 电池备份 PRG RAM（`.sav`）尚未自动持久化；F0 只提供即时存档/读档（v4 状态）。
+- 暂停状态不跨启动保存；加载 ROM/读档总是回到运行状态（避免暂停启动时出现空白
+  首帧）。读档会清除队列中的旧音频。
+- 快捷键键位（F1/F5/F9/F11）不可绑定为游戏按键；手柄映射固定为 SDL 默认映射下的
+  物理按键表。
+- 设置/存档使用临时文件 + 重命名写入；极端情况下（进程在写临时文件时被杀）可能
+  留下 `.tmp` 文件，不影响原文件。
 - 音频队列采用“超过 0.35 秒清空”的简单策略，无动态重采样/音频时钟同步。
 - 帧缓冲读取自核心的 `run_frame` 返回值，存档不包含帧缓冲（与核心 v4 一致）。
 - 只接受 `.nes` 文件，不直接读取压缩包。

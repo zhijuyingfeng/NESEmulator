@@ -159,15 +159,12 @@ impl GameKey {
         Self::H,
         Self::B,
         Self::Y,
-        Self::F1,
         Self::F2,
         Self::F3,
         Self::F4,
-        Self::F5,
         Self::F6,
         Self::F7,
         Self::F8,
-        Self::F9,
         Self::F10,
         Self::F12,
         Self::Digit0,
@@ -192,6 +189,12 @@ impl GameKey {
         Self::Slash,
         Self::Backslash,
     ];
+
+    /// Keys reserved for application shortcuts; they cannot be bound to game
+    /// buttons (F1 About, F5 quick save, F9 quick load, F11 fullscreen).
+    pub fn is_reserved_shortcut(self) -> bool {
+        matches!(self, Self::F1 | Self::F5 | Self::F9)
+    }
 
     pub fn to_egui(self) -> egui::Key {
         use egui::Key as K;
@@ -506,12 +509,20 @@ pub fn default_gamepad() -> Vec<(GamepadButtonName, PadButton)> {
     ]
 }
 
+/// One NES button bound to a physical gamepad button.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamepadBinding {
+    pub button: PadButton,
+    pub physical: GamepadButtonName,
+}
+
 /// A full copy of the emulated gamepad buttons for the key/gamepad mapping.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct KeyMap {
     pub keyboard: Vec<KeyBinding>,
     /// One entry per NES button: which physical gamepad button produces it.
-    pub gamepad: Vec<(PadButton, GamepadButtonName)>,
+    pub gamepad: Vec<GamepadBinding>,
 }
 
 impl Default for KeyMap {
@@ -521,13 +532,13 @@ impl Default for KeyMap {
             keyboard: default_keyboard(),
             gamepad: PadButton::ALL
                 .iter()
-                .map(|&button| {
-                    let physical = defaults
+                .map(|&button| GamepadBinding {
+                    button,
+                    physical: defaults
                         .iter()
-                        .find(|(_, b)| *b == button)
-                        .map(|(gp, _)| *gp)
-                        .unwrap_or(GamepadButtonName::South);
-                    (button, physical)
+                        .find(|(_, mapped)| *mapped == button)
+                        .map(|(physical, _)| *physical)
+                        .unwrap_or(GamepadButtonName::South),
                 })
                 .collect(),
         }
@@ -541,7 +552,6 @@ pub struct AppSettings {
     pub volume: f32,
     pub integer_scale: bool,
     pub fullscreen: bool,
-    pub paused: bool,
     pub region: RegionSetting,
     pub sample_rate: u32,
     pub recent_rom: Option<PathBuf>,
@@ -554,7 +564,6 @@ impl Default for AppSettings {
             volume: 0.6,
             integer_scale: true,
             fullscreen: false,
-            paused: false,
             region: RegionSetting::Ntsc,
             sample_rate: 48_000,
             recent_rom: None,
@@ -571,12 +580,33 @@ impl AppSettings {
             0.6
         };
         self.sample_rate = self.sample_rate.clamp(8_000, 192_000);
+        // Shortcut keys cannot be bound to game buttons.
+        self.keys
+            .keyboard
+            .retain(|binding| !binding.key.is_reserved_shortcut());
         if self.keys.keyboard.is_empty() {
             self.keys.keyboard = default_keyboard();
         }
-        if self.keys.gamepad.is_empty() {
-            self.keys.gamepad = KeyMap::default().gamepad;
+        // Every NES button must have a gamepad binding; fill in missing ones.
+        let defaults = default_gamepad();
+        for button in PadButton::ALL {
+            if !self
+                .keys
+                .gamepad
+                .iter()
+                .any(|binding| binding.button == button)
+            {
+                let physical = defaults
+                    .iter()
+                    .find(|(_, mapped)| *mapped == button)
+                    .map(|(physical, _)| *physical)
+                    .unwrap_or(GamepadButtonName::South);
+                self.keys.gamepad.push(GamepadBinding { button, physical });
+            }
         }
+        self.keys
+            .gamepad
+            .retain(|binding| PadButton::ALL.contains(&binding.button));
     }
 }
 
@@ -594,7 +624,9 @@ impl DataDirs {
     /// `NES_APP_DATA_DIR` overrides the platform directory (portable installs
     /// and smoke tests that should not touch the user profile).
     pub fn resolve() -> Self {
-        if let Some(dir) = std::env::var_os("NES_APP_DATA_DIR") {
+        if let Some(dir) = std::env::var_os("NES_APP_DATA_DIR")
+            && !dir.is_empty()
+        {
             let base = PathBuf::from(dir);
             return Self {
                 save_dir: base.join("saves"),
@@ -665,11 +697,31 @@ impl AppSettings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, text)
+        atomic_write(path, text.as_bytes())
+    }
+}
+
+/// Write `bytes` to `path` via a sibling temporary file and rename, so a
+/// crash mid-write cannot truncate the previous file.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    let mut temp_name = file_name;
+    temp_name.push(".tmp");
+    let temp = path.with_file_name(temp_name);
+    fs::write(&temp, bytes)?;
+    match fs::rename(&temp, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error)
+        }
     }
 }
 
@@ -691,8 +743,7 @@ mod tests {
     #[test]
     fn partial_json_uses_defaults_and_is_clamped() {
         let text = r#"{ "volume": 4.0, "sample_rate": 1 }"#;
-        let settings: AppSettings = serde_json::from_str(text).unwrap();
-        let mut settings = settings;
+        let mut settings: AppSettings = serde_json::from_str(text).unwrap();
         settings.clamp();
         assert_eq!(settings.volume, 1.0);
         assert_eq!(settings.sample_rate, 8_000);
@@ -700,22 +751,104 @@ mod tests {
     }
 
     #[test]
-    fn keymap_maps_each_default_button() {
+    fn partial_nested_keys_json_keeps_other_fields() {
+        let text = r#"{ "volume": 0.9, "keys": { "keyboard": [] } }"#;
+        let mut settings: AppSettings = serde_json::from_str(text).unwrap();
+        settings.clamp();
+        assert_eq!(settings.volume, 0.9);
+        // Empty keyboard is replaced with defaults; missing gamepad is filled.
+        assert_eq!(settings.keys.keyboard.len(), 8);
+        assert_eq!(settings.keys.gamepad.len(), 8);
+    }
+
+    #[test]
+    fn full_default_keyboard_mapping_covers_every_button() {
         let map = KeyMap::default();
-        for (key, button) in [
-            (GameKey::ArrowUp, PadButton::Up),
-            (GameKey::Z, PadButton::A),
-            (GameKey::Enter, PadButton::Start),
-        ] {
+        for button in PadButton::ALL {
             assert!(
-                map.keyboard
-                    .iter()
-                    .any(|binding| binding.key == key && binding.button == button)
+                map.keyboard.iter().any(|binding| binding.button == button),
+                "no keyboard binding for {}",
+                button.name()
             );
         }
-        for button in PadButton::ALL {
-            assert!(map.gamepad.iter().any(|(b, _)| *b == button));
-        }
+        // Defaults are distinct keys.
+        let mut keys: Vec<_> = map.keyboard.iter().map(|binding| binding.key).collect();
+        keys.sort_by_key(|key| *key as usize);
+        keys.dedup();
+        assert_eq!(keys.len(), PadButton::ALL.len());
+    }
+
+    #[test]
+    fn shortcut_keys_cannot_be_bound() {
+        let mut settings = AppSettings::default();
+        settings.keys.keyboard.push(KeyBinding {
+            key: GameKey::F5,
+            button: PadButton::A,
+        });
+        settings.keys.keyboard.push(KeyBinding {
+            key: GameKey::F9,
+            button: PadButton::B,
+        });
+        settings.clamp();
+        assert!(
+            !settings
+                .keys
+                .keyboard
+                .iter()
+                .any(|binding| binding.key.is_reserved_shortcut())
+        );
+        // Removing the A/B bindings did not remove the other defaults.
+        assert!(
+            settings
+                .keys
+                .keyboard
+                .iter()
+                .any(|binding| binding.button == PadButton::A)
+        );
+        assert!(
+            settings
+                .keys
+                .keyboard
+                .iter()
+                .any(|binding| binding.button == PadButton::B)
+        );
+        assert!(!GameKey::ALL.contains(&GameKey::F5));
+    }
+
+    #[test]
+    fn partial_gamepad_map_is_completed() {
+        let text = r#"{ "keys": { "gamepad": [ { "button": "A", "physical": "East" } ] } }"#;
+        let mut settings: AppSettings = serde_json::from_str(text).unwrap();
+        settings.clamp();
+        assert_eq!(settings.keys.gamepad.len(), 8);
+        let a = settings
+            .keys
+            .gamepad
+            .iter()
+            .find(|binding| binding.button == PadButton::A)
+            .unwrap();
+        assert_eq!(a.physical, GamepadButtonName::East);
+    }
+
+    #[test]
+    fn settings_save_load_roundtrip_in_temp_dir() {
+        let dir = std::env::temp_dir().join(format!("nes-app-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut settings = AppSettings {
+            volume: 0.25,
+            region: RegionSetting::Pal,
+            ..AppSettings::default()
+        };
+        settings.keys.keyboard[0].key = GameKey::Q;
+        settings.save(&path).unwrap();
+        let loaded = AppSettings::load(&path);
+        assert_eq!(loaded.volume, 0.25);
+        assert_eq!(loaded.region, RegionSetting::Pal);
+        assert_eq!(loaded.keys.keyboard[0].key, GameKey::Q);
+        // No temp file is left behind.
+        assert!(!dir.join("settings.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

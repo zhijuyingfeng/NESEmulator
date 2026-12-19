@@ -11,7 +11,12 @@
 - 核心帧缓冲（256×240 RGBA8）每帧上传为 egui 纹理，最近邻缩放；可切换整数倍缩放。
 - 键盘映射（默认：方向键 = D-pad，Z = A，X = B，Enter = Start，Tab = Select）与
   SDL3 Gamepad 映射（默认：South = A，East = B，Back = Select，Start = Start，
-  D-pad = 方向）；均可在 Controls 页重新绑定、恢复默认。
+  D-pad = 方向）；均可在 Controls 页重新绑定、恢复默认。手柄左摇杆同样控制
+  D-pad（死区 50%）。SDL 未识别为 Gamepad 的控制器回退为原始 joystick 布局
+  （按钮 0/1 = A/B，Xbox 布局 Back/Start 在 6/7，PlayStation 布局在 8/9，
+  hat 0 与左摇杆控制方向）；热插拔自动检测，Controls 页有 Refresh 按钮。
+  macOS 上若手柄已连接但未列出，请在 系统设置 → 隐私与安全性 → 输入监控 中允许
+  本应用。
 - SDL3 音频流（`SDL_AudioStream`，f32 立体声；核心输出单声道复制到左右声道）。
   每帧从核心 drain 音频并按音量缩放；队列超过 0.35 秒时清空以限制延迟；无音频
   设备时自动静音降级。
@@ -143,8 +148,9 @@ ALSA/PulseAudio 开发包，SDL3 会静默关闭对应后端（只剩 dummy）�
 - 仅 Linux 开发验证；Windows/macOS 打包与三平台 CI 构建属于 F1。
 - 渲染后端默认只启用 glow（GLES3/GL32）与 SDL Canvas 回退；wgpu 后端未启用
   （可在 F1/F2 需要时开启 `wgpu-backend`）。
-- 手柄热插拔通过约 1 秒一次轮询刷新；未处理 SDL 手柄映射数据库的自定义映射，
-  仅使用 SDL 默认映射 + 应用内固定按键表；不支持摇杆模拟 D-pad/连发/震动。
+- 手柄热插拔通过 SDL 事件与约 1 秒一次轮询刷新；未处理 SDL 手柄映射数据库的
+  自定义映射，仅使用 SDL 默认映射 + 应用内固定按键表；原始 joystick 回退按
+  设备名（Xbox/其他）推断 Back/Start 索引；不支持连发与震动。
 - 无触屏虚拟手柄（移动端阶段再加）。
 - 电池备份 PRG RAM（`.sav`）尚未自动持久化；F0 只提供即时存档/读档（v4 状态）。
 - 暂停状态不跨启动保存；加载 ROM/读档总是回到运行状态并清除旧画面（避免暂停时

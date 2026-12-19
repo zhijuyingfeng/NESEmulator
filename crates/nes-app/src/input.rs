@@ -1,16 +1,42 @@
-//! Player input: keyboard mappings (via egui) and SDL3 gamepads.
+//! Player input: keyboard mappings (via egui) and SDL3 gamepads/joysticks.
 //!
 //! The frontend translates physical input into a [`Buttons`] bitmask for
-//! controller port 0 each frame.
+//! controller port 0 each frame. Recognised SDL gamepads use the configured
+//! button map; their left stick also drives the D-pad. Controllers SDL does
+//! not recognise as gamepads fall back to a raw joystick layout (common
+//! Xbox/PlayStation button and hat indices).
 
 use egui_sdl3::egui;
 use nes_core::Buttons;
+use sdl3::gamepad::{Axis, Gamepad};
+use sdl3::joystick::{HatState, Joystick};
 
 use crate::settings::{KeyMap, PadButton};
+
+/// Left-stick deadzone (SDL axes span -32768..=32767).
+pub const STICK_DEADZONE: i16 = 16_384;
 
 /// A source of per-button pressed state.
 pub trait InputSource {
     fn is_down(&self, button: PadButton) -> bool;
+}
+
+/// D-pad buttons produced by an analog stick position.
+pub fn stick_buttons(x: i16, y: i16) -> Buttons {
+    let mut buttons = Buttons::empty();
+    if y < -STICK_DEADZONE {
+        buttons = buttons.union(Buttons::UP);
+    }
+    if y > STICK_DEADZONE {
+        buttons = buttons.union(Buttons::DOWN);
+    }
+    if x < -STICK_DEADZONE {
+        buttons = buttons.union(Buttons::LEFT);
+    }
+    if x > STICK_DEADZONE {
+        buttons = buttons.union(Buttons::RIGHT);
+    }
+    buttons
 }
 
 /// Keyboard state snapshot from egui, looked up through the key map.
@@ -28,22 +54,99 @@ impl InputSource for EguiKeyboard<'_> {
     }
 }
 
-/// A snapshot of SDL gamepad button state for an opened gamepad.
+/// A snapshot of SDL gamepad state for an opened gamepad.
 pub struct SdlGamepad<'a> {
-    pub gamepad: &'a sdl3::gamepad::Gamepad,
+    pub gamepad: &'a Gamepad,
     pub map: &'a KeyMap,
 }
 
 impl InputSource for SdlGamepad<'_> {
     fn is_down(&self, button: PadButton) -> bool {
-        self.map
-            .gamepad
-            .iter()
-            .any(|binding| binding.button == button && self.gamepad.button(binding.physical.sdl()))
+        let mapped =
+            self.map.gamepad.iter().any(|binding| {
+                binding.button == button && self.gamepad.button(binding.physical.sdl())
+            });
+        if mapped {
+            return true;
+        }
+        // The left stick also drives the D-pad.
+        stick_buttons(
+            self.gamepad.axis(Axis::LeftX),
+            self.gamepad.axis(Axis::LeftY),
+        )
+        .contains(button.bit())
     }
 }
 
-/// Combine keyboard and gamepad state into a controller bitmask.
+/// Button/hat layout for a raw joystick (controller SDL does not map as a
+/// gamepad).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum JoystickLayout {
+    /// Xbox-style: Back/Start at buttons 6/7, hat 0, left stick axes 0/1.
+    Xbox,
+    /// PlayStation-style: Share/Options at buttons 8/9, hat 0, left stick 0/1.
+    PlayStation,
+}
+
+impl JoystickLayout {
+    pub fn from_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("xbox") || lower.contains("xinput") || lower.contains("x-box") {
+            Self::Xbox
+        } else {
+            Self::PlayStation
+        }
+    }
+}
+
+/// A raw joystick fallback input source.
+pub struct SdlJoystick<'a> {
+    pub joystick: &'a Joystick,
+    pub layout: JoystickLayout,
+}
+
+impl InputSource for SdlJoystick<'_> {
+    fn is_down(&self, button: PadButton) -> bool {
+        let pressed = |index: u32| self.joystick.button(index).unwrap_or(false);
+        let hat = self.joystick.hat(0).unwrap_or(HatState::Centered);
+        let (select, start) = match self.layout {
+            JoystickLayout::Xbox => (6, 7),
+            JoystickLayout::PlayStation => (8, 9),
+        };
+        let stick = stick_buttons(
+            self.joystick.axis(0).unwrap_or(0),
+            self.joystick.axis(1).unwrap_or(0),
+        );
+        match button {
+            PadButton::A => pressed(0),
+            PadButton::B => pressed(1),
+            PadButton::Select => pressed(select),
+            PadButton::Start => pressed(start),
+            PadButton::Up => {
+                matches!(hat, HatState::Up | HatState::LeftUp | HatState::RightUp)
+                    || stick.contains(Buttons::UP)
+            }
+            PadButton::Down => {
+                matches!(
+                    hat,
+                    HatState::Down | HatState::LeftDown | HatState::RightDown
+                ) || stick.contains(Buttons::DOWN)
+            }
+            PadButton::Left => {
+                matches!(hat, HatState::Left | HatState::LeftUp | HatState::LeftDown)
+                    || stick.contains(Buttons::LEFT)
+            }
+            PadButton::Right => {
+                matches!(
+                    hat,
+                    HatState::Right | HatState::RightUp | HatState::RightDown
+                ) || stick.contains(Buttons::RIGHT)
+            }
+        }
+    }
+}
+
+/// Combine two input sources into a controller bitmask.
 pub fn buttons_from_sources(keyboard: &dyn InputSource, gamepad: &dyn InputSource) -> Buttons {
     let mut buttons = Buttons::empty();
     for button in PadButton::ALL {
@@ -54,21 +157,41 @@ pub fn buttons_from_sources(keyboard: &dyn InputSource, gamepad: &dyn InputSourc
     buttons
 }
 
-/// Holds an opened SDL gamepad.
+struct NoInput;
+
+impl InputSource for NoInput {
+    fn is_down(&self, _button: PadButton) -> bool {
+        false
+    }
+}
+
+/// Holds the opened SDL gamepad (or raw joystick fallback).
 pub struct GamepadSlot {
-    pub gamepad: Option<sdl3::gamepad::Gamepad>,
+    pub gamepad: Option<Gamepad>,
+    pub joystick: Option<Joystick>,
+    pub layout: JoystickLayout,
+    name: Option<String>,
 }
 
 impl GamepadSlot {
     pub fn new() -> Self {
-        Self { gamepad: None }
+        Self {
+            gamepad: None,
+            joystick: None,
+            layout: JoystickLayout::PlayStation,
+            name: None,
+        }
     }
 
-    /// Scan SDL's gamepad list and open the first available controller.
-    pub fn refresh(&mut self, subsystem: Option<&sdl3::GamepadSubsystem>) {
-        let Some(subsystem) = subsystem else {
-            return;
-        };
+    /// Scan SDL's device lists and open the first available controller.
+    ///
+    /// Prefers devices SDL recognises as gamepads; falls back to a raw
+    /// joystick so unrecognised controllers still work.
+    pub fn refresh(
+        &mut self,
+        gamepads: Option<&sdl3::GamepadSubsystem>,
+        joysticks: Option<&sdl3::JoystickSubsystem>,
+    ) {
         if self
             .gamepad
             .as_ref()
@@ -76,19 +199,48 @@ impl GamepadSlot {
         {
             return;
         }
+        if self
+            .joystick
+            .as_ref()
+            .is_some_and(|joystick| joystick.connected())
+        {
+            return;
+        }
         self.gamepad = None;
-        if let Ok(ids) = subsystem.gamepads() {
+        self.joystick = None;
+        self.name = None;
+        if let Some(subsystem) = gamepads
+            && let Ok(ids) = subsystem.gamepads()
+        {
             for id in ids {
                 if let Ok(gamepad) = subsystem.open(id) {
+                    self.name = gamepad.name();
                     self.gamepad = Some(gamepad);
-                    break;
+                    return;
+                }
+            }
+        }
+        if let Some(subsystem) = joysticks
+            && let Ok(ids) = subsystem.joysticks()
+        {
+            for id in ids {
+                if let Ok(joystick) = subsystem.open(id) {
+                    let name = joystick.name();
+                    self.layout = JoystickLayout::from_name(&name);
+                    self.name = Some(name);
+                    self.joystick = Some(joystick);
+                    return;
                 }
             }
         }
     }
 
     pub fn name(&self) -> Option<String> {
-        self.gamepad.as_ref().and_then(|gamepad| gamepad.name())
+        self.name.clone()
+    }
+
+    pub fn is_raw_joystick(&self) -> bool {
+        self.gamepad.is_none() && self.joystick.is_some()
     }
 }
 
@@ -99,37 +251,24 @@ pub fn apply_input(
     map: &KeyMap,
     gamepad: &GamepadSlot,
 ) {
-    // Clicking UI widgets or typing in a binding capture must not press game
-    // buttons: skip emulated input while a text field has focus.
     let mut buttons = Buttons::empty();
-    let typing = ctx.egui_wants_keyboard_input();
-    if !typing {
+    if !ctx.egui_wants_keyboard_input() {
         ctx.input(|input| {
             let keyboard = EguiKeyboard { input, map };
-            buttons = keyboard_buttons(&keyboard);
+            buttons = buttons.union(buttons_from_sources(&keyboard, &NoInput));
         });
     }
     if let Some(pad) = &gamepad.gamepad {
         let source = SdlGamepad { gamepad: pad, map };
-        buttons = buttons.union(pad_buttons(&source));
+        buttons = buttons.union(buttons_from_sources(&NoInput, &source));
+    } else if let Some(joystick) = &gamepad.joystick {
+        let source = SdlJoystick {
+            joystick,
+            layout: gamepad.layout,
+        };
+        buttons = buttons.union(buttons_from_sources(&NoInput, &source));
     }
     emulator.set_buttons(0, buttons);
-}
-
-fn keyboard_buttons(keyboard: &dyn InputSource) -> Buttons {
-    buttons_from_sources(keyboard, &NoInput)
-}
-
-fn pad_buttons(pad: &dyn InputSource) -> Buttons {
-    buttons_from_sources(&NoInput, pad)
-}
-
-struct NoInput;
-
-impl InputSource for NoInput {
-    fn is_down(&self, _button: PadButton) -> bool {
-        false
-    }
 }
 
 #[cfg(test)]
@@ -159,5 +298,33 @@ mod tests {
     fn empty_sources_yield_no_buttons() {
         let empty = Fixed(Vec::new());
         assert!(buttons_from_sources(&empty, &empty).is_empty());
+    }
+
+    #[test]
+    fn stick_deadzone_and_directions() {
+        assert!(stick_buttons(0, 0).is_empty());
+        assert!(stick_buttons(10_000, -10_000).is_empty());
+        assert_eq!(stick_buttons(-20_000, 0).bits(), Buttons::LEFT.bits());
+        assert_eq!(stick_buttons(0, 20_000).bits(), Buttons::DOWN.bits());
+        assert_eq!(
+            stick_buttons(20_000, -20_000).bits(),
+            (Buttons::RIGHT | Buttons::UP).bits()
+        );
+    }
+
+    #[test]
+    fn joystick_layout_from_name() {
+        assert_eq!(
+            JoystickLayout::from_name("Xbox Wireless Controller"),
+            JoystickLayout::Xbox
+        );
+        assert_eq!(
+            JoystickLayout::from_name("DualSense Wireless Controller"),
+            JoystickLayout::PlayStation
+        );
+        assert_eq!(
+            JoystickLayout::from_name("Generic USB Joystick"),
+            JoystickLayout::PlayStation
+        );
     }
 }

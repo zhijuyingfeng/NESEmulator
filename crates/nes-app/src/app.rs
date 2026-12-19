@@ -43,15 +43,17 @@ enum Capture {
 
 /// Native open-file dialog filters.
 ///
-/// SDL3 accepts a single `*` per pattern and only `[A-Za-z0-9_.-]`; patterns
-/// like `"*.nes;*.NES"` are rejected by `SDL_ShowOpenFileDialog`. Matching is
-/// case-insensitive on macOS/Windows; the "All files" entry covers uppercase
-/// extensions on case-sensitive filesystems.
+/// SDL3's `pattern` is a semicolon-separated list of file extensions (for
+/// example `"nes"`), not a glob: `"*.nes"` is rejected by
+/// `SDL_ShowOpenFileDialog` ("Invalid character in pattern"). The whole string
+/// `"*"` is the special "all files" filter. Extension matching is
+/// case-insensitive on macOS/Windows; "All files" covers uppercase extensions
+/// on case-sensitive filesystems.
 fn rom_filters() -> [sdl3::dialog::DialogFileFilter<'static>; 2] {
     [
         sdl3::dialog::DialogFileFilter {
             name: "NES ROMs",
-            pattern: "*.nes",
+            pattern: "nes",
         },
         sdl3::dialog::DialogFileFilter {
             name: "All files",
@@ -79,6 +81,7 @@ pub struct NesApp {
     gamepad: GamepadSlot,
     gamepad_error: Option<String>,
     gamepad_subsystem: Option<sdl3::GamepadSubsystem>,
+    joystick_subsystem: Option<sdl3::JoystickSubsystem>,
     gamepad_scan_counter: u32,
 
     /// Accumulated wall time not yet given to the emulator, for frame pacing.
@@ -129,6 +132,7 @@ impl NesApp {
             gamepad: GamepadSlot::new(),
             gamepad_error: None,
             gamepad_subsystem: None,
+            joystick_subsystem: None,
             gamepad_scan_counter: 0,
             frame_accumulator: 0.0,
             last_tick: Instant::now(),
@@ -160,12 +164,15 @@ impl NesApp {
         match sdl.gamepad() {
             Ok(subsystem) => {
                 self.gamepad_subsystem = Some(subsystem);
-                self.gamepad.refresh(self.gamepad_subsystem.as_ref());
             }
             Err(error) => {
                 self.gamepad_error = Some(format!("gamepad subsystem: {error}"));
             }
         }
+        if let Ok(subsystem) = sdl.joystick() {
+            self.joystick_subsystem = Some(subsystem);
+        }
+        self.refresh_gamepad();
         match sdl.audio() {
             Ok(audio) => {
                 match AudioOutput::open(&audio, self.settings.sample_rate) {
@@ -276,8 +283,19 @@ impl NesApp {
                 win_event: WindowEvent::CloseRequested,
                 ..
             } => self.running = false,
+            Event::GamepadAdded { .. }
+            | Event::GamepadRemoved { .. }
+            | Event::JoyDeviceAdded { .. }
+            | Event::JoyDeviceRemoved { .. } => self.refresh_gamepad(),
             _ => {}
         }
+    }
+
+    fn refresh_gamepad(&mut self) {
+        self.gamepad.refresh(
+            self.gamepad_subsystem.as_ref(),
+            self.joystick_subsystem.as_ref(),
+        );
     }
 
     /// Save settings on shutdown.
@@ -696,7 +714,7 @@ impl NesApp {
         // Refresh gamepad availability roughly once a second.
         self.gamepad_scan_counter = self.gamepad_scan_counter.wrapping_add(1);
         if self.gamepad_scan_counter.is_multiple_of(60) {
-            self.gamepad.refresh(self.gamepad_subsystem.as_ref());
+            self.refresh_gamepad();
         }
 
         // Frame pacing: step the emulator according to elapsed wall time.
@@ -860,6 +878,10 @@ impl NesApp {
         }
         if let Some(error) = &self.gamepad_error {
             ui.label(format!("Gamepad: {error}"));
+        } else if let Some(name) = self.gamepad.name() {
+            ui.label(format!("Gamepad: {name}"));
+        } else {
+            ui.label("Gamepad: none");
         }
     }
 
@@ -939,13 +961,25 @@ impl NesApp {
                 }
             });
         ui.separator();
-        ui.label("Gamepad");
+        ui.horizontal(|ui| {
+            ui.label("Gamepad");
+            if ui.button("Refresh").clicked() {
+                self.refresh_gamepad();
+            }
+        });
         if let Some(error) = &self.gamepad_error {
             ui.label(format!("Gamepad subsystem: {error}"));
         } else if let Some(name) = self.gamepad.name() {
             ui.label(format!("Device: {name}"));
+            if self.gamepad.is_raw_joystick() {
+                ui.label("(raw joystick fallback: A/B/Select/Start, D-pad, left stick)");
+            } else {
+                ui.label("Left stick also moves the D-pad.");
+            }
         } else {
-            ui.label("No gamepad connected");
+            ui.label("No gamepad connected (hot-plug is detected automatically)");
+            ui.label("macOS: if a controller is connected but not listed, allow the app under");
+            ui.label("System Settings -> Privacy & Security -> Input Monitoring.");
         }
         egui::Grid::new("gamepad-bindings")
             .num_columns(2)
@@ -1118,19 +1152,16 @@ mod tests {
     fn dialog_filters_use_sdl_compatible_patterns() {
         for filter in rom_filters() {
             assert!(
-                filter.pattern.matches('*').count() <= 1,
-                "pattern must contain at most one '*': {}",
-                filter.pattern
-            );
-            assert!(
-                filter
-                    .pattern
-                    .chars()
-                    .all(|c| c == '*' || c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
-                "invalid SDL dialog pattern character: {}",
+                filter.pattern == "*"
+                    || filter
+                        .pattern
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ';')),
+                "invalid SDL dialog pattern: {}",
                 filter.pattern
             );
         }
-        assert_eq!(rom_filters()[0].pattern, "*.nes");
+        assert_eq!(rom_filters()[0].pattern, "nes");
+        assert_eq!(rom_filters()[1].pattern, "*");
     }
 }

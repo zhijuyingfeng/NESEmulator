@@ -86,6 +86,9 @@ impl Cpu {
         if let Some(page) = bus.take_oam_dma() {
             self.run_oam_dma(bus, page);
         }
+        if let Some(addr) = bus.take_dmc_dma() {
+            self.run_dmc_dma(bus, addr);
+        }
         if self.nmi_pending {
             self.nmi_pending = false;
             self.irq_pending = false;
@@ -899,6 +902,15 @@ impl Cpu {
             bus.oam_dma_write(value);
             self.idle_cycle(bus);
         }
+    }
+
+    fn run_dmc_dma(&mut self, bus: &mut Bus, addr: u16) {
+        // Approximate a DMC DMA steal: four CPU cycles with one memory read.
+        self.idle_cycle(bus);
+        self.idle_cycle(bus);
+        let value = self.read_cycle(bus, CpuAddr::new(addr));
+        self.idle_cycle(bus);
+        bus.dmc_dma_write(value);
     }
 
     fn read_cycle(&mut self, bus: &mut Bus, addr: CpuAddr) -> u8 {

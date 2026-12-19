@@ -1,8 +1,9 @@
 # NESEmulator
 
-跨平台 NES 模拟器（Rust 核心，计划使用 SDL3 + egui 前端）。当前处于 **C2**：
+跨平台 NES 模拟器（Rust 核心，计划使用 SDL3 + egui 前端）。当前处于 **C3**：
 工程地基、iNES/NES 2.0 解析、NROM、总线、2A03 CPU、2C02 PPU（渲染/VBlank/NMI/
-OAM DMA）与帧循环已完成；APU 与前端尚未实现。
+OAM DMA）、APU 2A03（双脉冲/三角/噪声/DMC、frame IRQ、混音与采样）与帧循环已完成；
+前端尚未实现。
 
 ## 构建与测试
 
@@ -10,6 +11,7 @@ OAM DMA）与帧循环已完成；APU 与前端尚未实现。
 cargo test --workspace
 cargo run -p nes-headless -- --nestest --rom tests/roms/nestest.nes
 cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 1 --out /tmp/frames
+cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 60 --wav /tmp/audio.wav
 ```
 
 ## 测试 ROM
@@ -26,3 +28,4 @@ cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 1 --out /tmp/
 - [演进路线图](docs/roadmap.md)
 - [架构](docs/architecture.md)
 - [PPU 测试记录](docs/ppu-tests.md)
+- [APU 测试记录](docs/apu-tests.md)

@@ -215,3 +215,38 @@ fn frame_hash_is_stable_and_expect_checks_memory() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wav_export_writes_mono_pcm_header_and_samples() {
+    let dir = temp_dir("wav");
+    let rom_path = dir.join("test.nes");
+    let wav_path = dir.join("audio.wav");
+    fs::write(&rom_path, minimal_nrom()).expect("write test ROM");
+
+    let output = headless()
+        .arg("--rom")
+        .arg(&rom_path)
+        .arg("--frames")
+        .arg("2")
+        .arg("--wav")
+        .arg(&wav_path)
+        .output()
+        .expect("run nes-headless");
+    assert!(
+        output.status.success(),
+        "nes-headless failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let wav = fs::read(&wav_path).expect("read WAV");
+    assert!(wav.len() > 44);
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..16], b"WAVEfmt ");
+    assert_eq!(wav[20..22], 1u16.to_le_bytes()); // PCM
+    assert_eq!(wav[22..24], 1u16.to_le_bytes()); // mono
+    assert_eq!(wav[24..28], 48_000u32.to_le_bytes());
+    let data_len = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+    assert_eq!(data_len, wav.len() - 44);
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：C2 已实现（在 C1 基础上加入 2C02 PPU、渲染、VBlank/NMI、OAM DMA 和帧循环）。
+> 状态：C3 已实现（在 C2 基础上加入 2A03 APU、frame/DMC IRQ、混音、采样与 WAV 导出）。
 > 范围与阶段见 [技术选型](./tech-selection.md) 和 [演进路线图](./roadmap.md)。
 
 ```text
@@ -13,25 +13,25 @@ nes-core（纯 Rust，无平台依赖）
 依赖方向固定为 `nes-core → nes-headless / nes-app → platforms/*`；核心没有窗口、
 音频设备、文件系统或 UI 依赖（`#![forbid(unsafe_code)]`）。
 
-## 核心模块（C2）
+## 核心模块（C3）
 
 | 模块 | 职责 | 状态 |
 |---|---|---|
 | `address` | `CpuAddr` / `PpuAddr` 地址 newtype | 完成 |
-| `region` | `Region`（NTSC/PAL/Dendy） | 类型已定义，时序数据在 C2 填入 |
+| `region` | `Region`（NTSC/PAL/Dendy）与 CPU 时钟常量 | 类型与时钟常量已完成；PPU 区域时序在 C5 接入 |
 | `buttons` | 手柄按键位图（A/B/Select/Start/Up/Down/Left/Right） | 完成 |
 | `frame` | 256×240 RGBA8 帧缓冲 | 完成（由 PPU 每帧填充） |
 | `cartridge` | iNES/NES 2.0 文件头解析、PRG/CHR、trainer、镜像 | 完成（8 KiB PRG RAM 已提前加入；部分 NES 2.0 扩展字段待 C4） |
 | `mapper` | `Mapper` trait + 工厂 | 完成（仅 NROM） |
 | `mapper::nrom` | NROM：16 KiB PRG 镜像、CHR ROM/RAM | 完成 |
-| `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄、PPU 寄存器窗口、OAM DMA 请求、mapper 路由 | 完成；APU 寄存器为占位 |
-| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | CPU/PPU 已接入；`run_frame` 运行到 VBlank |
+| `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄、PPU 寄存器窗口、OAM/DMC DMA 钩子、APU 寄存器与 IRQ、mapper 路由 | 完成 |
+| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | CPU/PPU/APU 已接入；`run_frame` 运行到 VBlank |
 | `cpu` | 2A03：256 个 opcode、寄存器/标志、周期计数、BRK/NMI/IRQ/Reset | 完成（nestest 8,991/8,991） |
 | `ppu` | PPU 2C02：寄存器、Loopy 滚动、nametable/调色板、背景/精灵、VBlank/NMI、sprite 0、OAM DMA | 完成（已知边界见“PPU 已知限制”） |
-| `apu` | APU 2A03 | 占位（C3） |
+| `apu` | APU 2A03：双脉冲、三角、噪声、DMC、length/envelope/sweep、frame counter、混音、采样 | 完成（已知边界见“APU 已知限制”） |
 | `state` | 存档格式 | 占位（C5） |
 
-## 公开 API（C2）
+## 公开 API（C3）
 
 ```rust
 pub struct EmulatorConfig { pub region: Region, pub sample_rate: u32 }
@@ -41,7 +41,7 @@ impl Emulator {
     pub fn reset(&mut self);
     pub fn run_frame(&mut self) -> &Frame;              // 运行到 VBlank，返回完整可见帧
     pub fn step_instruction(&mut self);                // 执行一条 CPU 指令
-    pub fn drain_audio(&mut self, out: &mut Vec<f32>);  // 不产生采样（C3）
+    pub fn drain_audio(&mut self, out: &mut Vec<f32>);  // 追加自上次调用以来的 f32 采样
     pub fn set_buttons(&mut self, port: u8, buttons: Buttons);
     pub fn save_state(&self) -> Vec<u8>;               // 空缓冲（C5）
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError>; // NotImplemented（C5）
@@ -51,17 +51,17 @@ impl Emulator {
 此外提供只读的 `config()` / `cartridge()` / `cpu()` / `bus()`，以及调试/测试用的
 `cpu_mut()` / `bus_mut()`；前端和日志工具不直接依赖内部字段。
 
-## CPU 地址空间（C2）
+## CPU 地址空间（C3）
 
 | 范围 | 行为 |
 |---|---|
 | `$0000-$1FFF` | 2 KiB 内部 RAM，镜像到 `$1FFF` |
 | `$2000-$3FFF` | PPU 寄存器窗口，每 8 字节镜像；读写走 `Ppu::cpu_read/cpu_write` |
-| `$4000-$4013`, `$4015` | APU 寄存器（占位；C3 接入） |
+| `$4000-$4013`, `$4015` | APU 寄存器；`$4015` 读返回状态并清 frame IRQ，写启用/禁用通道并清 DMC IRQ |
 | `$4014` | 写：发起 OAM DMA（CPU 在下一指令边界停顿 513/514 周期并搬运 256 字节）；读返回 open bus |
 | `$4016` | 写：两个手柄的 strobe；读：手柄 1 移位寄存器（位 0 数据，位 1-7 保留 open bus） |
-| `$4017` | 写：APU frame counter 占位；读：手柄 2 移位寄存器 |
-| `$4018-$401F` | 占位（APU 测试寄存器区） |
+| `$4017` | 写：APU frame counter（4/5-step、IRQ inhibit）；读：手柄 2 移位寄存器 |
+| `$4018-$401F` | 写入忽略、读返回 open bus（APU 测试寄存器区未建模） |
 | `$4020-$5FFF` | 交给 mapper（NROM 未映射，返回 open bus） |
 | `$6000-$7FFF` | 交给 mapper；NROM 映射 8 KiB PRG RAM |
 | `$8000-$FFFF` | 交给 mapper；NROM 映射 PRG ROM |
@@ -126,6 +126,32 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - PPU I/O open bus 只保存最后写入/读出的字节，尚未实现硬件位衰减（约 600 ms）。
 - `power_up_palette` 的硬件特定上电值未建模（当前归零）。
 
+## APU（C3）
+
+- 通道：两个脉冲（duty 12.5/25/50/25% 反相、length、envelope、sweep、静音条件）、
+  三角（32 级序列、linear counter、length）、噪声（15-bit LFSR、模式位、period 表）、
+  DMC（rate 表、sample address/length、loop、IRQ、sample buffer、DMA 请求）。
+- 时序：脉冲 timer 每 2 个 CPU cycle 时钟；三角/噪声/DMC 每 CPU cycle 时钟；
+  frame counter 在 CPU cycle 上产生 quarter/half 事件（4-step 模式在 29829 周期置
+  frame IRQ；5-step 模式无 IRQ）；`$4017` 写 $80/$C0 立即产生 quarter/half 事件。
+- 采样：按 `EmulatorConfig.region` 的 CPU 时钟与 `sample_rate` 用整数累加器生成
+  f32 采样，经 90 Hz 高通与 14 kHz 低通后进入音频缓冲；`drain_audio` 追加并清空。
+- DMC DMA：APU 空闲时在指令边界发出 4 周期 DMA 近似（两次 idle、一次读取、一次
+  idle），CPU 读取 16-bit 总线后回填 DMC sample buffer。
+- IRQ：`Bus::irq_line = APU frame IRQ || DMC IRQ`，CPU 在指令边界按 I 标志轮询。
+
+### APU 已知限制（C3 记录）
+
+- frame counter 使用固定阈值，没有实现真实硬件的 APU-cycle 相位抖动、power-on
+  的 9-12 cycle 延迟和精确 `$4017` 重写时序；blargg `apu_test` 的 frame IRQ/timing
+  子项可能因此失败（`apu_test` 为 MMC1，需 C4 才能真正运行）。
+- `Emulator::reset` 目前把 APU 完全重初始化为上电状态；硬件 reset 会保留部分 APU
+  状态（如 `$4017` 模式/上次写入值），`apu_reset` 记录到差异。
+- DMC DMA 只在指令边界服务，未实现指令中途抢占、精确 halt/alignment 周期与
+  DMC/OAM DMA 竞争；`$4011` direct load 和 DMC 输出保持是近似实现。
+- 三角/噪声/DMC 的 timer 采用“重载 period 值”的简单计数，未做逐周期 jitter
+  修正；DMC 与非线性和混音表为常用公式实现。
+
 ## 卡带与 Mapper 边界
 
 - `Cartridge` 持有解析后的 PRG、CHR（ROM 或 RAM）、trainer 与头部元数据。
@@ -149,6 +175,7 @@ cargo run -p nes-headless -- --nestest --rom tests/roms/nestest.nes
 cargo run -p nes-headless -- --rom game.nes --frames 60 --out frames/
 cargo run -p nes-headless -- --rom game.nes --frames 60 --hash
 cargo run -p nes-headless -- --rom game.nes --frames 300 --expect 0x00F8=0x01
+cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
 ```
 
 普通模式打印头部信息并运行 `run_frame`；`--out` 会把每帧写成
@@ -158,7 +185,7 @@ cargo run -p nes-headless -- --rom game.nes --frames 300 --expect 0x00F8=0x01
 `--hash` 输出最后一帧的 FNV-1a 64-bit 哈希；`--expect <ADDR>=<VALUE>` 在运行结束后
 检查 CPU 地址空间中的字节（可重复），用于测试 ROM 的结果校验。测试 ROM 用
 `scripts/fetch-test-roms.sh` / `scripts/fetch-ppu-test-roms.sh` 下载到 `tests/roms/`
-（不入库）。
+（不入库）。`--wav` 把生成的音频导出为单声道 16-bit PCM WAV（采样率取自配置）。
 
 ## 测试
 
@@ -166,7 +193,7 @@ cargo run -p nes-headless -- --rom game.nes --frames 300 --expect 0x00F8=0x01
   镜像与 trainer、NROM/PRG RAM 映射、总线映射/open bus/手柄移位寄存器、CPU 指令/
   标志/周期/BRK/NMI/IRQ、PPU 寄存器/调色板镜像/VBlank/NMI/背景渲染/sprite 0、
   背景 palette hack、OAMADDR 归零、滚动/裁剪、奇数帧跳帧、OAM DMA、NMI 运行帧、
-  合成背景帧哈希与 API 行为。
+  合成背景帧哈希、APU 通道/IRQ/混音/采样/WAV 与 API 行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
   二进制，校验 PPM 输出、nestest 匹配/不匹配与错误路径）。
 - CI 在 `.github/workflows/ci.yml`：
@@ -180,9 +207,9 @@ cargo run -p nes-headless -- --rom game.nes --frames 300 --expect 0x00F8=0x01
     再用 `scripts/run-ppu-test-roms.sh` 运行 300 帧，要求 `$F8 == 1`，并对其中 3 个
     ROM 校验最终帧哈希。
 - 更完整的 PPU ROM 测试结果（含未在 CI 运行的项）记录在 [ppu-tests.md](./ppu-tests.md)。
+- APU 测试记录与已知差异见 [apu-tests.md](./apu-tests.md)。
 
 ## 下一阶段入口
 
-- C3：`apu` 模块与 `drain_audio`。
 - C4：更多 mapper（MMC1/CNROM/MMC3...）、trainer 映射与 NES 2.0 PRG RAM 大小。
 - C5：`state` 序列化及确定性回归。

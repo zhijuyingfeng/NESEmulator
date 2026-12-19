@@ -2,15 +2,17 @@
 //!
 //! Implements the CPU address map, 2 KiB WRAM, controller strobe/shift
 //! registers, an open-bus latch, cartridge/mapper routing and the PPU register
-//! window. APU registers remain placeholders until C3.
+//! window, plus the APU register/IRQ and DMC DMA hooks.
 
 use crate::address::{CpuAddr, PpuAddr};
+use crate::apu::Apu;
 use crate::buttons::Buttons;
 use crate::cartridge::Cartridge;
 use crate::error::RomError;
 use crate::frame::Frame;
 use crate::mapper::{self, Mapper};
 use crate::ppu::Ppu;
+use crate::region::Region;
 
 /// Size of the NES internal CPU RAM.
 pub const RAM_SIZE: usize = 0x800;
@@ -66,6 +68,7 @@ pub struct Bus {
     controllers: [Controller; 2],
     open_bus: u8,
     ppu: Ppu,
+    apu: Apu,
     oam_dma: Option<u8>,
     #[cfg(test)]
     pub(crate) read_log: Vec<CpuAddr>,
@@ -84,6 +87,7 @@ impl Bus {
             controllers: [Controller::new(), Controller::new()],
             open_bus: 0,
             ppu: Ppu::new(),
+            apu: Apu::default(),
             oam_dma: None,
             #[cfg(test)]
             read_log: Vec::new(),
@@ -173,6 +177,7 @@ impl Bus {
     pub(crate) fn tick_cpu_cycle(&mut self) {
         let Bus {
             ppu,
+            apu,
             mapper,
             cartridge,
             ..
@@ -180,6 +185,7 @@ impl Bus {
         for _ in 0..3 {
             ppu.tick(mapper.as_mut(), cartridge);
         }
+        apu.tick_cpu_cycle();
     }
 
     /// Current PPU position as `(scanline, dot)`.
@@ -213,11 +219,18 @@ impl Bus {
     }
 
     /// Combined level-sensitive IRQ line from APU and mapper IRQ sources.
-    ///
-    /// C1 has no IRQ sources wired yet; C3 adds the APU frame/DMC IRQs and C4
-    /// adds mapper IRQs.
     pub(crate) fn irq_line(&self) -> bool {
-        false
+        self.apu.irq_line()
+    }
+
+    /// Consume a pending DMC DMA request address.
+    pub(crate) fn take_dmc_dma(&mut self) -> Option<u16> {
+        self.apu.take_dma_request()
+    }
+
+    /// Deliver a byte fetched for the DMC DMA request.
+    pub(crate) fn dmc_dma_write(&mut self, value: u8) {
+        self.apu.dmc_dma_write(value);
     }
 
     /// Consume a pending OAM DMA request.
@@ -240,6 +253,7 @@ impl Bus {
         }
         self.mapper.reset();
         self.ppu.reset();
+        self.apu.reset();
         self.oam_dma = None;
     }
 
@@ -265,12 +279,27 @@ impl Bus {
         ppu.cpu_write(reg, value, mapper.as_mut(), cartridge);
     }
 
-    // TODO(C3): APU register window; $4015 status reads and writes.
-    fn apu_register_read(&self, _addr: CpuAddr) -> u8 {
-        self.open_bus
+    fn apu_register_read(&mut self, addr: CpuAddr) -> u8 {
+        if addr.get() == 0x4015 {
+            self.apu.read_status()
+        } else {
+            self.open_bus
+        }
     }
 
-    fn apu_register_write(&mut self, _addr: CpuAddr, _value: u8) {}
+    fn apu_register_write(&mut self, addr: CpuAddr, value: u8) {
+        self.apu.write_register(addr.get(), value);
+    }
+
+    /// Select the APU clock and output sample rate.
+    pub fn configure_audio(&mut self, region: Region, sample_rate: u32) {
+        self.apu.configure(region.cpu_clock_hz(), sample_rate);
+    }
+
+    /// Append audio samples generated since the previous call.
+    pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
+        self.apu.drain_audio(out);
+    }
 }
 
 #[cfg(test)]

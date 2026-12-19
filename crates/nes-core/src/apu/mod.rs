@@ -1,4 +1,782 @@
 //! APU: Ricoh 2A03 audio processing unit.
 //!
-//! TODO(C3): pulse/triangle/noise/DMC channels, frame counter, mixer,
-//! sample generation.
+//! C3 implements the two pulse channels, triangle, noise, DMC, length/envelope/
+//! sweep units, the frame counter and frame/DMC IRQs, the nonlinear mixer and
+//! sample generation at the configured output rate.
+
+#[cfg(test)]
+mod tests;
+
+const LENGTH_TABLE: [u8; 32] = [
+    10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22,
+    192, 24, 72, 26, 16, 28, 32, 30,
+];
+const NOISE_PERIODS: [u16; 16] = [
+    4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068,
+];
+const DMC_RATES: [u16; 16] = [
+    428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54,
+];
+const TRIANGLE_SEQUENCE: [u8; 32] = [
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    13, 14, 15,
+];
+const PULSE_DUTY: [[u8; 8]; 4] = [
+    [0, 1, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 1, 0, 0, 0],
+    [1, 0, 0, 1, 1, 1, 1, 1],
+];
+
+#[derive(Debug, Clone)]
+struct Envelope {
+    start: bool,
+    divider: u8,
+    decay: u8,
+}
+
+impl Envelope {
+    fn new() -> Self {
+        Self {
+            start: false,
+            divider: 0,
+            decay: 0,
+        }
+    }
+
+    fn clock(&mut self, period: u8) {
+        if self.start {
+            self.start = false;
+            self.decay = 15;
+            self.divider = period;
+        } else if self.divider == 0 {
+            if self.decay > 0 {
+                self.decay -= 1;
+            }
+            self.divider = period;
+        } else {
+            self.divider -= 1;
+        }
+    }
+
+    fn output(&self, constant: bool, volume: u8) -> u8 {
+        if constant { volume } else { self.decay }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Pulse {
+    enabled: bool,
+    is_first: bool,
+    control: u8,
+    sweep: u8,
+    timer_period: u16,
+    timer: u16,
+    duty_step: u8,
+    length: u8,
+    envelope: Envelope,
+    sweep_divider: u8,
+    sweep_reload: bool,
+}
+
+impl Pulse {
+    fn new(is_first: bool) -> Self {
+        Self {
+            enabled: false,
+            is_first,
+            control: 0,
+            sweep: 0,
+            timer_period: 0,
+            timer: 0,
+            duty_step: 0,
+            length: 0,
+            envelope: Envelope::new(),
+            sweep_divider: 0,
+            sweep_reload: false,
+        }
+    }
+
+    fn write_control(&mut self, value: u8) {
+        self.control = value;
+    }
+
+    fn write_sweep(&mut self, value: u8) {
+        self.sweep = value;
+        self.sweep_reload = true;
+    }
+
+    fn write_timer_low(&mut self, value: u8) {
+        self.timer_period = (self.timer_period & 0x0700) | u16::from(value);
+    }
+
+    fn write_timer_high(&mut self, value: u8) {
+        self.timer_period = (self.timer_period & 0x00FF) | (u16::from(value & 0x07) << 8);
+        self.envelope.start = true;
+        self.sweep_reload = true;
+        if self.enabled && self.length == 0 {
+            self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.length = 0;
+        }
+    }
+
+    fn clock_timer(&mut self) {
+        if self.timer > 0 {
+            self.timer -= 1;
+        } else {
+            self.timer = self.timer_period;
+            self.duty_step = (self.duty_step + 1) & 0x07;
+        }
+    }
+
+    fn clock_quarter(&mut self) {
+        self.envelope.clock(self.control & 0x0F);
+    }
+
+    fn clock_half(&mut self) {
+        if self.control & 0x20 == 0 && self.length > 0 {
+            self.length -= 1;
+        }
+        if self.sweep_divider == 0 && self.sweep & 0x80 != 0 && self.sweep & 0x07 != 0 {
+            let shift = self.sweep & 0x07;
+            let change = self.timer_period >> shift;
+            let new_period = if self.sweep & 0x08 != 0 {
+                self.timer_period
+                    .wrapping_sub(change)
+                    .wrapping_sub(u16::from(self.is_first))
+            } else {
+                self.timer_period.wrapping_add(change)
+            };
+            if self.timer_period >= 8 && new_period <= 0x07FF {
+                self.timer_period = new_period;
+            }
+        }
+        if self.sweep_divider == 0 || self.sweep_reload {
+            self.sweep_divider = (self.sweep >> 4) & 0x07;
+            self.sweep_reload = false;
+        } else {
+            self.sweep_divider -= 1;
+        }
+    }
+
+    fn sweep_muted(&self) -> bool {
+        if self.timer_period < 8 {
+            return true;
+        }
+        let shift = self.sweep & 0x07;
+        let change = self.timer_period >> shift;
+        let target = if self.sweep & 0x08 != 0 {
+            self.timer_period
+                .wrapping_sub(change)
+                .wrapping_sub(u16::from(self.is_first))
+        } else {
+            self.timer_period.wrapping_add(change)
+        };
+        target > 0x07FF
+    }
+
+    fn output(&self) -> u8 {
+        if !self.enabled || self.length == 0 || self.sweep_muted() {
+            return 0;
+        }
+        let duty = PULSE_DUTY[usize::from((self.control >> 6) & 0x03)][usize::from(self.duty_step)];
+        if duty == 0 {
+            0
+        } else {
+            self.envelope
+                .output(self.control & 0x10 != 0, self.control & 0x0F)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Triangle {
+    enabled: bool,
+    control: u8,
+    timer_period: u16,
+    timer: u16,
+    step: u8,
+    length: u8,
+    linear_counter: u8,
+    linear_reload: bool,
+    output_level: u8,
+}
+
+impl Triangle {
+    fn new() -> Self {
+        Self {
+            enabled: false,
+            control: 0,
+            timer_period: 0,
+            timer: 0,
+            step: 0,
+            length: 0,
+            linear_counter: 0,
+            linear_reload: false,
+            output_level: 0,
+        }
+    }
+
+    fn write_linear_control(&mut self, value: u8) {
+        self.control = value;
+    }
+
+    fn write_timer_low(&mut self, value: u8) {
+        self.timer_period = (self.timer_period & 0x0700) | u16::from(value);
+    }
+
+    fn write_timer_high(&mut self, value: u8) {
+        self.timer_period = (self.timer_period & 0x00FF) | (u16::from(value & 0x07) << 8);
+        self.linear_reload = true;
+        if self.enabled && self.length == 0 {
+            self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.length = 0;
+        }
+    }
+
+    fn clock_timer(&mut self) {
+        if self.timer > 0 {
+            self.timer -= 1;
+        } else {
+            self.timer = self.timer_period;
+            if self.enabled && self.length > 0 && self.linear_counter > 0 {
+                self.step = (self.step + 1) & 0x1F;
+                self.output_level = TRIANGLE_SEQUENCE[usize::from(self.step)];
+            }
+        }
+    }
+
+    fn clock_quarter(&mut self) {
+        if self.linear_reload {
+            self.linear_counter = self.control & 0x7F;
+        } else if self.linear_counter > 0 {
+            self.linear_counter -= 1;
+        }
+        if self.control & 0x80 == 0 {
+            self.linear_reload = false;
+        }
+    }
+
+    fn clock_half(&mut self) {
+        if self.control & 0x80 == 0 && self.length > 0 {
+            self.length -= 1;
+        }
+    }
+
+    fn output(&self) -> u8 {
+        self.output_level
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Noise {
+    enabled: bool,
+    control: u8,
+    mode: bool,
+    timer_period: u16,
+    timer: u16,
+    lfsr: u16,
+    length: u8,
+    envelope: Envelope,
+}
+
+impl Noise {
+    fn new() -> Self {
+        Self {
+            enabled: false,
+            control: 0,
+            mode: false,
+            timer_period: NOISE_PERIODS[0],
+            timer: 0,
+            lfsr: 1,
+            length: 0,
+            envelope: Envelope::new(),
+        }
+    }
+
+    fn write_control(&mut self, value: u8) {
+        self.control = value;
+    }
+
+    fn write_period(&mut self, value: u8) {
+        self.mode = value & 0x80 != 0;
+        self.timer_period = NOISE_PERIODS[usize::from(value & 0x0F)];
+    }
+
+    fn write_length(&mut self, value: u8) {
+        self.envelope.start = true;
+        if self.enabled && self.length == 0 {
+            self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.length = 0;
+        }
+    }
+
+    fn clock_timer(&mut self) {
+        if self.timer > 0 {
+            self.timer -= 1;
+        } else {
+            self.timer = self.timer_period;
+            let tap = if self.mode {
+                (self.lfsr & 1) ^ ((self.lfsr >> 6) & 1)
+            } else {
+                (self.lfsr & 1) ^ ((self.lfsr >> 1) & 1)
+            };
+            self.lfsr = (self.lfsr >> 1) | (tap << 14);
+        }
+    }
+
+    fn clock_quarter(&mut self) {
+        self.envelope.clock(self.control & 0x0F);
+    }
+
+    fn clock_half(&mut self) {
+        if self.control & 0x20 == 0 && self.length > 0 {
+            self.length -= 1;
+        }
+    }
+
+    fn output(&self) -> u8 {
+        if !self.enabled || self.length == 0 || self.lfsr & 1 != 0 {
+            0
+        } else {
+            self.envelope
+                .output(self.control & 0x10 != 0, self.control & 0x0F)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Dmc {
+    enabled: bool,
+    irq_enable: bool,
+    loop_flag: bool,
+    timer_period: u16,
+    timer: u16,
+    output_level: u8,
+    sample_address: u16,
+    sample_length: u16,
+    current_address: u16,
+    bytes_remaining: u16,
+    sample_buffer: Option<u8>,
+    shift_register: u8,
+    bits_remaining: u8,
+    dma_request: Option<u16>,
+    dma_in_flight: bool,
+    irq_flag: bool,
+}
+
+impl Dmc {
+    fn new() -> Self {
+        Self {
+            enabled: false,
+            irq_enable: false,
+            loop_flag: false,
+            timer_period: DMC_RATES[0],
+            timer: 0,
+            output_level: 0,
+            sample_address: 0xC000,
+            sample_length: 1,
+            current_address: 0xC000,
+            bytes_remaining: 0,
+            sample_buffer: None,
+            shift_register: 0,
+            bits_remaining: 0,
+            dma_request: None,
+            dma_in_flight: false,
+            irq_flag: false,
+        }
+    }
+
+    fn restart(&mut self) {
+        self.current_address = self.sample_address;
+        self.bytes_remaining = self.sample_length;
+        self.sample_buffer = None;
+    }
+
+    fn write_rate(&mut self, value: u8) {
+        self.irq_enable = value & 0x80 != 0;
+        self.loop_flag = value & 0x40 != 0;
+        self.timer_period = DMC_RATES[usize::from(value & 0x0F)];
+    }
+
+    fn write_address(&mut self, value: u8) {
+        self.sample_address = 0xC000 | (u16::from(value) << 6);
+    }
+
+    fn write_length(&mut self, value: u8) {
+        self.sample_length = (u16::from(value) << 4) + 1;
+    }
+
+    fn write_direct_load(&mut self, value: u8) {
+        self.output_level = value & 0x7F;
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        if enabled {
+            if self.bytes_remaining == 0 {
+                self.restart();
+            }
+        } else {
+            self.bytes_remaining = 0;
+        }
+        self.enabled = enabled;
+    }
+
+    fn clock_timer(&mut self) {
+        if self.timer > 0 {
+            self.timer -= 1;
+        } else {
+            self.timer = self.timer_period;
+            self.clock_output();
+        }
+    }
+
+    fn clock_output(&mut self) {
+        if self.bits_remaining == 0 {
+            if let Some(byte) = self.sample_buffer.take() {
+                self.shift_register = byte;
+                self.bits_remaining = 8;
+            } else {
+                return;
+            }
+        }
+        let bit = self.shift_register & 1;
+        self.shift_register >>= 1;
+        self.bits_remaining -= 1;
+        self.output_level = if bit != 0 { 127 } else { 0 };
+    }
+
+    fn request_dma(&mut self) {
+        if self.enabled
+            && self.bytes_remaining > 0
+            && self.sample_buffer.is_none()
+            && !self.dma_in_flight
+        {
+            self.dma_in_flight = true;
+            self.dma_request = Some(self.current_address);
+        }
+    }
+
+    fn take_dma_request(&mut self) -> Option<u16> {
+        self.dma_request.take()
+    }
+
+    fn dma_write(&mut self, value: u8) {
+        self.sample_buffer = Some(value);
+        self.dma_in_flight = false;
+        self.current_address = self.current_address.wrapping_add(1);
+        if self.bytes_remaining > 0 {
+            self.bytes_remaining -= 1;
+        }
+        if self.bytes_remaining == 0 {
+            if self.loop_flag {
+                self.current_address = self.sample_address;
+                self.bytes_remaining = self.sample_length;
+            } else if self.irq_enable {
+                self.irq_flag = true;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FrameCounter {
+    mode5: bool,
+    inhibit: bool,
+    cycles: u32,
+    irq: bool,
+}
+
+impl FrameCounter {
+    fn new() -> Self {
+        Self {
+            mode5: false,
+            inhibit: false,
+            cycles: 0,
+            irq: false,
+        }
+    }
+
+    /// Write to $4017. Returns (quarter_clock, half_clock) generated immediately.
+    fn write(&mut self, value: u8) -> (bool, bool) {
+        self.mode5 = value & 0x80 != 0;
+        self.inhibit = value & 0x40 != 0;
+        self.cycles = 0;
+        if self.inhibit {
+            self.irq = false;
+        }
+        if self.mode5 {
+            (true, true)
+        } else {
+            (false, false)
+        }
+    }
+
+    fn tick(&mut self) -> (bool, bool) {
+        self.cycles += 1;
+        if self.mode5 {
+            match self.cycles {
+                7457 => (true, false),
+                14913 => (true, true),
+                22371 => (true, false),
+                37281 => (true, true),
+                37282 => {
+                    self.cycles = 0;
+                    (false, false)
+                }
+                _ => (false, false),
+            }
+        } else {
+            match self.cycles {
+                7457 => (true, false),
+                14913 => (true, true),
+                22371 => (true, false),
+                29829 => {
+                    if !self.inhibit {
+                        self.irq = true;
+                    }
+                    (true, true)
+                }
+                29830 => {
+                    self.cycles = 0;
+                    (false, false)
+                }
+                _ => (false, false),
+            }
+        }
+    }
+}
+
+/// Ricoh 2A03 audio processing unit.
+#[derive(Debug)]
+pub struct Apu {
+    cpu_clock_hz: u32,
+    sample_rate: u32,
+    sample_accumulator: u64,
+    half_cycle_parity: bool,
+    pulse1: Pulse,
+    pulse2: Pulse,
+    triangle: Triangle,
+    noise: Noise,
+    dmc: Dmc,
+    frame_counter: FrameCounter,
+    buffer: Vec<f32>,
+    hp_prev_input: f32,
+    hp_prev_output: f32,
+    lp_output: f32,
+}
+
+impl Apu {
+    /// Create an APU with the given CPU clock and output sample rate.
+    pub fn new(cpu_clock_hz: u32, sample_rate: u32) -> Self {
+        Self {
+            cpu_clock_hz: cpu_clock_hz.max(1),
+            sample_rate: sample_rate.max(1),
+            sample_accumulator: 0,
+            half_cycle_parity: false,
+            pulse1: Pulse::new(true),
+            pulse2: Pulse::new(false),
+            triangle: Triangle::new(),
+            noise: Noise::new(),
+            dmc: Dmc::new(),
+            frame_counter: FrameCounter::new(),
+            buffer: Vec::new(),
+            hp_prev_input: 0.0,
+            hp_prev_output: 0.0,
+            lp_output: 0.0,
+        }
+    }
+
+    /// Reconfigure the CPU clock / sample rate and reset the APU.
+    pub fn configure(&mut self, cpu_clock_hz: u32, sample_rate: u32) {
+        *self = Self::new(cpu_clock_hz, sample_rate);
+    }
+
+    /// Reset APU state while keeping the configured clocks.
+    pub fn reset(&mut self) {
+        let cpu_clock_hz = self.cpu_clock_hz;
+        let sample_rate = self.sample_rate;
+        *self = Self::new(cpu_clock_hz, sample_rate);
+    }
+
+    /// Write an APU/IO register ($4000-$4013, $4015, $4017).
+    pub fn write_register(&mut self, addr: u16, value: u8) {
+        match addr {
+            0x4000 => self.pulse1.write_control(value),
+            0x4001 => self.pulse1.write_sweep(value),
+            0x4002 => self.pulse1.write_timer_low(value),
+            0x4003 => self.pulse1.write_timer_high(value),
+            0x4004 => self.pulse2.write_control(value),
+            0x4005 => self.pulse2.write_sweep(value),
+            0x4006 => self.pulse2.write_timer_low(value),
+            0x4007 => self.pulse2.write_timer_high(value),
+            0x4008 => self.triangle.write_linear_control(value),
+            0x400A => self.triangle.write_timer_low(value),
+            0x400B => self.triangle.write_timer_high(value),
+            0x400C => self.noise.write_control(value),
+            0x400E => self.noise.write_period(value),
+            0x400F => self.noise.write_length(value),
+            0x4010 => self.dmc.write_rate(value),
+            0x4011 => self.dmc.write_direct_load(value),
+            0x4012 => self.dmc.write_address(value),
+            0x4013 => self.dmc.write_length(value),
+            0x4015 => self.write_status(value),
+            0x4017 => {
+                let (quarter, half) = self.frame_counter.write(value);
+                self.apply_frame_events(quarter, half);
+            }
+            _ => {}
+        }
+    }
+
+    /// Read $4015 (channel status and IRQ flags). Clears the frame IRQ flag.
+    pub fn read_status(&mut self) -> u8 {
+        let mut status = 0u8;
+        if self.pulse1.length > 0 {
+            status |= 0x01;
+        }
+        if self.pulse2.length > 0 {
+            status |= 0x02;
+        }
+        if self.triangle.length > 0 {
+            status |= 0x04;
+        }
+        if self.noise.length > 0 {
+            status |= 0x08;
+        }
+        if self.dmc.bytes_remaining > 0 {
+            status |= 0x10;
+        }
+        if self.frame_counter.irq {
+            status |= 0x40;
+        }
+        if self.dmc.irq_flag {
+            status |= 0x80;
+        }
+        self.frame_counter.irq = false;
+        status
+    }
+
+    /// Combined frame/DMC IRQ line.
+    pub fn irq_line(&self) -> bool {
+        self.frame_counter.irq || self.dmc.irq_flag
+    }
+
+    /// Take a pending DMC DMA request address.
+    pub(crate) fn take_dma_request(&mut self) -> Option<u16> {
+        self.dmc.take_dma_request()
+    }
+
+    /// Deliver a byte fetched for the DMC DMA request.
+    pub(crate) fn dmc_dma_write(&mut self, value: u8) {
+        self.dmc.dma_write(value);
+    }
+
+    /// Move all generated samples into `out`.
+    pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
+        out.append(&mut self.buffer);
+    }
+
+    /// Advance the APU by one CPU cycle.
+    pub(crate) fn tick_cpu_cycle(&mut self) {
+        self.half_cycle_parity = !self.half_cycle_parity;
+        if self.half_cycle_parity {
+            self.pulse1.clock_timer();
+            self.pulse2.clock_timer();
+        }
+        self.triangle.clock_timer();
+        self.noise.clock_timer();
+        self.dmc.clock_timer();
+
+        let (quarter, half) = self.frame_counter.tick();
+        self.apply_frame_events(quarter, half);
+        self.dmc.request_dma();
+
+        self.sample_accumulator += u64::from(self.sample_rate);
+        while self.sample_accumulator >= u64::from(self.cpu_clock_hz) {
+            self.sample_accumulator -= u64::from(self.cpu_clock_hz);
+            self.emit_sample();
+        }
+    }
+
+    fn write_status(&mut self, value: u8) {
+        self.pulse1.set_enabled(value & 0x01 != 0);
+        self.pulse2.set_enabled(value & 0x02 != 0);
+        self.triangle.set_enabled(value & 0x04 != 0);
+        self.noise.set_enabled(value & 0x08 != 0);
+        self.dmc.set_enabled(value & 0x10 != 0);
+        // Writing $4015 acknowledges/clears the DMC IRQ flag.
+        self.dmc.irq_flag = false;
+    }
+
+    fn apply_frame_events(&mut self, quarter: bool, half: bool) {
+        if quarter {
+            self.pulse1.clock_quarter();
+            self.pulse2.clock_quarter();
+            self.triangle.clock_quarter();
+            self.noise.clock_quarter();
+        }
+        if half {
+            self.pulse1.clock_half();
+            self.pulse2.clock_half();
+            self.triangle.clock_half();
+            self.noise.clock_half();
+        }
+    }
+
+    fn emit_sample(&mut self) {
+        let pulse_sum = u16::from(self.pulse1.output()) + u16::from(self.pulse2.output());
+        let pulse_out = if pulse_sum == 0 {
+            0.0
+        } else {
+            95.88 / (8128.0 / f64::from(pulse_sum) + 100.0)
+        };
+
+        let triangle = f64::from(self.triangle.output());
+        let noise = f64::from(self.noise.output());
+        let dmc = f64::from(self.dmc.output_level);
+        let tnd_sum = triangle / 8227.0 + noise / 12241.0 + dmc / 22638.0;
+        let tnd_out = if tnd_sum == 0.0 {
+            0.0
+        } else {
+            159.79 / (1.0 / tnd_sum + 100.0)
+        };
+        let mixed = (pulse_out + tnd_out) as f32;
+
+        // Simple analog-style high-pass (~90 Hz) and low-pass (~14 kHz) filters.
+        let dt = 1.0 / self.sample_rate as f32;
+        let rc_hp = 1.0 / (2.0 * std::f32::consts::PI * 90.0);
+        let hp_alpha = rc_hp / (rc_hp + dt);
+        let rc_lp = 1.0 / (2.0 * std::f32::consts::PI * 14000.0);
+        let lp_beta = dt / (rc_lp + dt);
+
+        let high_passed = mixed - self.hp_prev_input + hp_alpha * self.hp_prev_output;
+        self.hp_prev_input = mixed;
+        self.hp_prev_output = high_passed;
+        self.lp_output += lp_beta * (high_passed - self.lp_output);
+        self.buffer.push(self.lp_output);
+    }
+}
+
+impl Default for Apu {
+    fn default() -> Self {
+        Self::new(1_789_773, 48_000)
+    }
+}

@@ -1,7 +1,8 @@
 //! Headless verification tool (no UI dependencies).
 //!
 //! Loads an iNES/NES 2.0 ROM, runs the emulator core for a number of frames
-//! and optionally writes each frame as a binary PPM image or a frame hash.
+//! and optionally writes each frame as a binary PPM image, a frame hash, or
+//! the generated audio as a mono 16-bit WAV file.
 //! The CPU can be checked against a nestest golden log, and CPU memory can be
 //! checked with `--expect` (used by the PPU test-ROM runner).
 
@@ -18,6 +19,7 @@ use nes_core::{CpuAddr, Emulator, EmulatorConfig, Frame};
 const USAGE: &str = "\
 Usage:
   nes-headless --rom <FILE> [--frames <N>] [--out <DIR>]
+  nes-headless --rom <FILE> [--frames <N>] [--wav <FILE>]
   nes-headless --nestest --rom <FILE> [--log <FILE>]
 
 Load an iNES/NES 2.0 ROM and run the emulator core without a window.
@@ -32,6 +34,7 @@ Options:
   --hash          Print an FNV-1a 64-bit hash of the last frame
   --expect A=V    After running, check the CPU memory byte at A equals V
                   (accepts 0x/$ hex or decimal; repeatable)
+  --wav <FILE>    Write generated audio as mono 16-bit PCM WAV
   --nestest       Run nestest golden-log comparison (CPU only)
   --log <FILE>    Golden log for --nestest (default: <rom>.log)
   -h, --help      Show this help
@@ -45,6 +48,7 @@ struct Args {
     log: Option<PathBuf>,
     hash: bool,
     expects: Vec<(u16, u8)>,
+    wav: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -64,8 +68,10 @@ fn run() -> Result<(), String> {
     };
 
     if args.nestest {
-        if args.out.is_some() || args.hash || !args.expects.is_empty() {
-            return Err("--out/--hash/--expect cannot be combined with --nestest".to_string());
+        if args.out.is_some() || args.hash || !args.expects.is_empty() || args.wav.is_some() {
+            return Err(
+                "--out/--hash/--expect/--wav cannot be combined with --nestest".to_string(),
+            );
         }
         let log_path = args.log.unwrap_or_else(|| args.rom.with_extension("log"));
         return nestest::run(&args.rom, &log_path);
@@ -110,6 +116,8 @@ fn run() -> Result<(), String> {
     }
 
     let mut last_hash = None;
+    let mut audio = Vec::new();
+    let mut discarded_audio = Vec::new();
     for index in 0..args.frames {
         let frame = emulator.run_frame();
         last_hash = Some(frame_hash(frame));
@@ -118,6 +126,12 @@ fn run() -> Result<(), String> {
             write_ppm(&path, frame)
                 .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
         }
+        if args.wav.is_some() {
+            emulator.drain_audio(&mut audio);
+        } else {
+            discarded_audio.clear();
+            emulator.drain_audio(&mut discarded_audio);
+        }
     }
 
     if args.hash {
@@ -125,6 +139,11 @@ fn run() -> Result<(), String> {
             Some(hash) => println!("frame_hash 0x{hash:016x}"),
             None => return Err("--hash requires --frames >= 1".to_string()),
         }
+    }
+    if let Some(path) = &args.wav {
+        write_wav(path, &audio, config.sample_rate)
+            .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+        println!("WAV: {} ({} samples)", path.display(), audio.len());
     }
     for &(addr, expected) in &args.expects {
         let actual = emulator.bus_mut().cpu_read(CpuAddr::new(addr));
@@ -149,6 +168,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
     let mut log = None;
     let mut hash = false;
     let mut expects = Vec::new();
+    let mut wav = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -164,6 +184,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
             "--nestest" => nestest = true,
             "--log" => log = Some(PathBuf::from(next_value(&mut args, "--log")?)),
             "--hash" => hash = true,
+            "--wav" => wav = Some(PathBuf::from(next_value(&mut args, "--wav")?)),
             "--expect" => {
                 let value = next_value(&mut args, "--expect")?;
                 expects.push(parse_expectation(&value)?);
@@ -181,6 +202,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
         log,
         hash,
         expects,
+        wav,
     }))
 }
 
@@ -231,6 +253,29 @@ fn write_ppm(path: &Path, frame: &Frame) -> std::io::Result<()> {
     write!(writer, "P6\n{} {}\n255\n", Frame::WIDTH, Frame::HEIGHT)?;
     for pixel in frame.pixels().chunks_exact(Frame::BYTES_PER_PIXEL) {
         writer.write_all(&pixel[..3])?;
+    }
+    writer.flush()
+}
+
+fn write_wav(path: &Path, samples: &[f32], sample_rate: u32) -> std::io::Result<()> {
+    let data_len = (samples.len() * 2) as u32;
+    let file = fs::File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    writer.write_all(b"RIFF")?;
+    writer.write_all(&(36 + data_len).to_le_bytes())?;
+    writer.write_all(b"WAVEfmt ")?;
+    writer.write_all(&16u32.to_le_bytes())?;
+    writer.write_all(&1u16.to_le_bytes())?; // PCM
+    writer.write_all(&1u16.to_le_bytes())?; // mono
+    writer.write_all(&sample_rate.to_le_bytes())?;
+    writer.write_all(&(sample_rate * 2).to_le_bytes())?; // byte rate
+    writer.write_all(&2u16.to_le_bytes())?; // block align
+    writer.write_all(&16u16.to_le_bytes())?; // bits per sample
+    writer.write_all(b"data")?;
+    writer.write_all(&data_len.to_le_bytes())?;
+    for &sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        writer.write_all(&value.to_le_bytes())?;
     }
     writer.flush()
 }

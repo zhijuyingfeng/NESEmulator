@@ -28,9 +28,7 @@ impl Default for EmulatorConfig {
 
 /// A complete NES emulator instance.
 ///
-/// Phase C0 establishes the public API and the bus/cartridge plumbing.
-/// CPU execution and PPU rendering are available from C2; APU audio is
-/// still a stub until C3.
+/// CPU execution, PPU rendering and APU audio are available from C3.
 #[derive(Debug)]
 pub struct Emulator {
     config: EmulatorConfig,
@@ -43,6 +41,7 @@ impl Emulator {
     pub fn new(rom: &[u8], config: EmulatorConfig) -> Result<Self, RomError> {
         let cartridge = Cartridge::parse(rom)?;
         let mut bus = Bus::new(cartridge)?;
+        bus.configure_audio(config.region, config.sample_rate);
         let mut cpu = Cpu::new();
         cpu.reset(&mut bus);
         Ok(Self { config, bus, cpu })
@@ -60,7 +59,8 @@ impl Emulator {
     /// Run one complete frame and return its 256x240 RGBA8 framebuffer.
     ///
     /// Runs CPU instructions until the PPU reaches the start of VBlank (the
-    /// visible part of the frame is complete). Audio is not generated yet.
+    /// visible part of the frame is complete). Audio is accumulated in the
+    /// APU and can be drained with [`Emulator::drain_audio`].
     pub fn run_frame(&mut self) -> &Frame {
         while !self.bus.frame_complete() {
             if self.cpu.is_halted() {
@@ -80,9 +80,9 @@ impl Emulator {
     }
 
     /// Append all audio samples generated since the previous call.
-    ///
-    /// TODO(C3): APU sample generation. Nothing is produced in C0.
-    pub fn drain_audio(&mut self, _out: &mut Vec<f32>) {}
+    pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
+        self.bus.drain_audio(out);
+    }
 
     /// Set the pressed buttons for controller `port` (0 or 1).
     pub fn set_buttons(&mut self, port: u8, buttons: Buttons) {
@@ -173,11 +173,14 @@ mod tests {
     }
 
     #[test]
-    fn audio_save_and_load_state_are_stubbed() {
+    fn audio_is_generated_and_save_load_state_are_stubbed() {
         let mut emulator = Emulator::new(&nrom_rom(0), EmulatorConfig::default()).unwrap();
         let mut out = vec![0.25_f32];
         emulator.drain_audio(&mut out);
         assert_eq!(out, vec![0.25_f32]);
+        emulator.run_frame();
+        emulator.drain_audio(&mut out);
+        assert!(out.len() > 1);
         assert!(emulator.save_state().is_empty());
         assert_eq!(emulator.load_state(&[]), Err(StateError::NotImplemented));
     }

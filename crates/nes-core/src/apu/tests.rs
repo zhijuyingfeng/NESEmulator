@@ -1,0 +1,277 @@
+use super::*;
+
+fn test_apu() -> Apu {
+    Apu::new(1_789_773, 48_000)
+}
+
+#[test]
+fn apu_starts_silent_without_irq() {
+    let mut apu = test_apu();
+    assert!(!apu.irq_line());
+    assert_eq!(apu.read_status() & 0x7F, 0);
+    let mut samples = Vec::new();
+    for _ in 0..10_000 {
+        apu.tick_cpu_cycle();
+    }
+    apu.drain_audio(&mut samples);
+    assert!(!samples.is_empty());
+    assert!(samples.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn writing_4015_enables_and_disables_length_counters() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4003, 0x18); // length index 3 -> 2
+    assert_eq!(apu.pulse1.length, 2);
+
+    apu.write_register(0x4015, 0x00);
+    assert_eq!(apu.pulse1.length, 0);
+    // Triggering while disabled must not load the length counter.
+    apu.write_register(0x4003, 0x18);
+    assert_eq!(apu.pulse1.length, 0);
+
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4003, 0x18);
+    assert_eq!(apu.pulse1.length, 2);
+}
+
+#[test]
+fn writing_4017_80_clocks_length_immediately() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0x00);
+    apu.write_register(0x4003, 0x18); // length = 2
+    assert_eq!(apu.pulse1.length, 2);
+
+    apu.write_register(0x4017, 0x80); // 5-step mode, immediate clock
+    assert_eq!(apu.pulse1.length, 1);
+
+    apu.write_register(0x4017, 0x00); // 4-step mode, no immediate clock
+    assert_eq!(apu.pulse1.length, 1);
+}
+
+#[test]
+fn length_counters_are_clocked_by_half_frame_events() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0x00);
+    apu.write_register(0x4003, 0x18); // length = 2
+    apu.write_register(0x4017, 0x00); // reset frame counter
+
+    for _ in 0..14913 {
+        apu.tick_cpu_cycle();
+    }
+    assert_eq!(apu.pulse1.length, 1);
+    for _ in 0..14916 {
+        apu.tick_cpu_cycle();
+    }
+    assert_eq!(apu.pulse1.length, 0);
+}
+
+#[test]
+fn frame_irq_four_step_mode_and_status_read_clear() {
+    let mut apu = test_apu();
+    apu.write_register(0x4017, 0x00);
+    for _ in 0..29829 {
+        apu.tick_cpu_cycle();
+    }
+    assert!(apu.irq_line());
+    let status = apu.read_status();
+    assert_ne!(status & 0x40, 0);
+    assert!(!apu.irq_line());
+}
+
+#[test]
+fn five_step_mode_does_not_raise_frame_irq() {
+    let mut apu = test_apu();
+    apu.write_register(0x4017, 0x80);
+    for _ in 0..50_000 {
+        apu.tick_cpu_cycle();
+    }
+    assert!(!apu.irq_line());
+}
+
+#[test]
+fn pulse_envelope_and_sweep_fields_affect_output() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF); // duty 50%, halt, constant volume 15
+    apu.write_register(0x4001, 0x00);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08); // length = 254
+
+    apu.tick_cpu_cycle(); // advances duty step 0 -> 1 (high)
+    assert_eq!(apu.pulse1.output(), 15);
+
+    // Decay mode: trigger then clock the envelope enough times.
+    apu.write_register(0x4000, 0x0F); // duty 12.5%, constant off, period 15
+    apu.write_register(0x4003, 0x08);
+    apu.pulse1.clock_quarter();
+    assert_eq!(apu.pulse1.envelope.decay, 15);
+    apu.pulse1.clock_quarter();
+    assert_eq!(apu.pulse1.envelope.decay, 15);
+    apu.write_register(0x4000, 0x00); // envelope period 0
+    apu.write_register(0x4003, 0x08); // trigger again
+    apu.pulse1.clock_quarter(); // start -> decay 15, divider 0
+    apu.pulse1.clock_quarter();
+    assert_eq!(apu.pulse1.envelope.decay, 14);
+
+    // Sweep negate decreases the period for pulse 1.
+    apu.write_register(0x4002, 0x20);
+    apu.write_register(0x4003, 0x01);
+    apu.write_register(0x4001, 0x89); // enable, negate, shift 1
+    let before = apu.pulse1.timer_period;
+    apu.pulse1.clock_half();
+    assert!(apu.pulse1.timer_period < before);
+}
+
+#[test]
+fn triangle_linear_counter_and_length_gate_output() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x04);
+    apu.write_register(0x4008, 0xFF); // reload 127, keep reloading, halt length
+    apu.write_register(0x400A, 0x10);
+    apu.write_register(0x400B, 0x08); // length = 254
+    apu.write_register(0x4017, 0x80); // immediate quarter/half
+    assert_eq!(apu.triangle.linear_counter, 127);
+    assert_eq!(apu.triangle.length, 254);
+
+    for _ in 0..17 {
+        apu.tick_cpu_cycle();
+    }
+    assert!(apu.triangle.output() > 0);
+}
+
+#[test]
+fn noise_lfsr_steps_and_output_gates_on_length() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x08);
+    apu.write_register(0x400C, 0x3F); // halt, constant volume 15
+    apu.write_register(0x400E, 0x00); // short period, mode 0
+    apu.write_register(0x400F, 0x08); // length = 254
+
+    for _ in 0..100 {
+        apu.tick_cpu_cycle();
+    }
+    assert_ne!(apu.noise.lfsr, 1);
+    let _ = apu.noise.output();
+
+    apu.write_register(0x4015, 0x00);
+    assert_eq!(apu.noise.output(), 0);
+}
+
+#[test]
+fn dmc_requests_dma_and_clears_status_on_4015_write() {
+    let mut apu = test_apu();
+    apu.write_register(0x4010, 0x0F);
+    apu.write_register(0x4012, 0x00);
+    apu.write_register(0x4013, 0x00); // length = 1
+    apu.write_register(0x4015, 0x10);
+
+    apu.tick_cpu_cycle();
+    assert_eq!(apu.take_dma_request(), Some(0xC000));
+    apu.dmc_dma_write(0x55);
+    assert_eq!(apu.read_status() & 0x10, 0);
+
+    // DMC IRQ is raised when the final byte is fetched with IRQ enabled.
+    apu.write_register(0x4010, 0x8F);
+    apu.write_register(0x4013, 0x00);
+    apu.write_register(0x4015, 0x10);
+    apu.tick_cpu_cycle();
+    assert_eq!(apu.take_dma_request(), Some(0xC000));
+    apu.dmc_dma_write(0x00);
+    assert!(apu.irq_line());
+    assert_ne!(apu.read_status() & 0x80, 0);
+    assert!(apu.irq_line()); // reading $4015 does not clear the DMC IRQ
+    apu.write_register(0x4015, 0x10);
+    assert!(!apu.irq_line());
+}
+
+#[test]
+fn samples_follow_the_configured_rate_and_drain_empties_buffer() {
+    let mut apu = Apu::new(10_000, 1_000);
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+
+    for _ in 0..1000 {
+        apu.tick_cpu_cycle();
+    }
+    let mut samples = Vec::new();
+    apu.drain_audio(&mut samples);
+    assert_eq!(samples.len(), 100);
+    assert!(samples.iter().any(|&sample| sample != 0.0));
+
+    let mut again = vec![0.25];
+    apu.drain_audio(&mut again);
+    assert_eq!(again, vec![0.25]);
+}
+
+#[test]
+fn reset_clears_irq_and_buffered_audio() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+    for _ in 0..1000 {
+        apu.tick_cpu_cycle();
+    }
+    apu.frame_counter.irq = true;
+    apu.reset();
+    assert!(!apu.irq_line());
+    assert_eq!(apu.read_status() & 0x7F, 0);
+    let mut samples = Vec::new();
+    apu.drain_audio(&mut samples);
+    assert!(samples.is_empty());
+}
+
+#[test]
+fn configure_resets_with_new_rate() {
+    let mut apu = test_apu();
+    apu.configure(10_000, 1_000);
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+    for _ in 0..1000 {
+        apu.tick_cpu_cycle();
+    }
+    let mut samples = Vec::new();
+    apu.drain_audio(&mut samples);
+    assert_eq!(samples.len(), 100);
+    assert!(samples.iter().any(|&sample| sample != 0.0));
+}
+
+#[test]
+fn audio_generation_is_deterministic() {
+    fn render() -> Vec<f32> {
+        let mut apu = Apu::new(10_000, 1_000);
+        apu.write_register(0x4015, 0x0F);
+        apu.write_register(0x4000, 0xBF);
+        apu.write_register(0x4002, 0x10);
+        apu.write_register(0x4003, 0x08);
+        apu.write_register(0x4004, 0x7F);
+        apu.write_register(0x4006, 0x20);
+        apu.write_register(0x4007, 0x08);
+        apu.write_register(0x4008, 0xFF);
+        apu.write_register(0x400A, 0x30);
+        apu.write_register(0x400B, 0x08);
+        apu.write_register(0x400C, 0x3F);
+        apu.write_register(0x400E, 0x03);
+        apu.write_register(0x400F, 0x08);
+        for _ in 0..2000 {
+            apu.tick_cpu_cycle();
+        }
+        let mut samples = Vec::new();
+        apu.drain_audio(&mut samples);
+        samples
+    }
+
+    let first = render();
+    let second = render();
+    assert!(!first.is_empty());
+    assert_eq!(first, second);
+}

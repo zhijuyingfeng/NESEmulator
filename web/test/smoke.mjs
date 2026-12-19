@@ -4,7 +4,7 @@
 //   NES_ROM=tests/roms/nestest.nes NES_WEB_URL=http://127.0.0.1:8080/ \
 //     node web/test/smoke.mjs [chromium,firefox,webkit]
 //
-// Requires Playwright (`npm install playwright` + `npx playwright install`).
+// Requires Playwright (`npm ci` + `npx playwright install`).
 // The page must be served over HTTP (AudioWorklet and ES modules do not work
 // from file://).
 
@@ -20,7 +20,6 @@ const browsers = (process.argv[2] || process.env.NES_BROWSERS || 'chromium')
   .filter(Boolean);
 const engines = { chromium, firefox, webkit };
 
-const rom = readFileSync(romPath);
 let failures = 0;
 
 function check(condition, message) {
@@ -39,14 +38,15 @@ async function runBrowser(name) {
     return;
   }
   console.log(`== ${name}`);
+  // Do not force autoplay: the page itself must unlock audio on a gesture.
   const browser = await engine.launch({
-    args: name === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [],
     firefoxUserPrefs:
       name === 'firefox'
         ? { 'media.autoplay.default': 0, 'media.autoplay.blocking_policy': 0 }
         : undefined,
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
   page.on('console', (message) => {
@@ -56,9 +56,27 @@ async function runBrowser(name) {
   await page.goto(baseUrl, { waitUntil: 'load' });
   await page.waitForFunction(() => window.__nes && window.__nes.ready, null, { timeout: 30000 });
 
-  // 1. Load the ROM through the real file input.
-  await page.setInputFiles('#rom-file', romPath);
+  // 1. Load the ROM through the visible "Open ROM" control (label + file
+  //    chooser), exactly as a user does.
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.locator('label.button.primary').click(),
+  ]);
+  await chooser.setFiles(romPath);
   await page.waitForFunction(() => window.__nes.frames >= 60, null, { timeout: 30000 });
+  const focusAfterOpen = await page.evaluate(() => ({
+    tag: document.activeElement && document.activeElement.tagName,
+    id: document.activeElement && document.activeElement.id,
+  }));
+  check(!(focusAfterOpen.tag === 'INPUT' && focusAfterOpen.id === 'rom-file'),
+    `file input releases focus (active: ${focusAfterOpen.tag}${focusAfterOpen.id ? '#' + focusAfterOpen.id : ''})`);
+
+  // Game keys must work right after opening a ROM.
+  await page.keyboard.down('KeyZ');
+  const keyBits = await page.evaluate(() => window.__nes.keyboardBits);
+  check((keyBits & 0x01) === 0x01, 'keyboard Z sets A bit after Open ROM');
+  await page.keyboard.up('KeyZ');
+
   let stats = await page.evaluate(() => ({
     frames: window.__nes.frames,
     hash: window.__nes.romHash,
@@ -68,7 +86,8 @@ async function runBrowser(name) {
   }));
   check(stats.frames >= 60, `frames advanced (${stats.frames})`);
   check(stats.hash.length === 16, `ROM hash ${stats.hash}`);
-  check(stats.snapshot && stats.snapshot.nonZero > 100, `frame rendered (${stats.snapshot && stats.snapshot.nonZero} non-black pixels)`);
+  check(stats.snapshot && stats.snapshot.nonZero > 100,
+    `frame rendered (${stats.snapshot && stats.snapshot.nonZero} non-black pixels)`);
   check(/mapper \d+/.test(stats.info), `cartridge info: ${stats.info}`);
   console.log(`  core frame time: ${stats.msPerFrame.toFixed(2)} ms/frame`);
 
@@ -83,27 +102,49 @@ async function runBrowser(name) {
   await page.waitForFunction((n) => window.__nes.frames > n + 5, pausedAt, { timeout: 10000 });
   check(true, 'resume continues emulation');
 
-  // 3. Save / load determinism through the UI slot buttons.
-  await page.evaluate(() => window.__nes.setPaused(true));
-  await page.waitForTimeout(100);
-  await page.evaluate(() => window.__nes.saveSlot(0));
-  const savedFrame = await page.evaluate(() => window.__nes.frames);
-  await page.evaluate(() => window.__nes.setPaused(false));
-  await page.waitForFunction((n) => window.__nes.frames >= n + 30, savedFrame, { timeout: 15000 });
-  await page.evaluate(() => window.__nes.setPaused(true));
-  const expected = await page.evaluate(() => ({ frames: window.__nes.frames, snapshot: window.__nes.snapshot() }));
-  await page.evaluate(() => window.__nes.loadSlot(0));
-  const afterLoad = await page.evaluate(() => window.__nes.frames);
-  await page.evaluate(() => window.__nes.setPaused(false));
-  await page.waitForFunction((n) => window.__nes.frames >= n + 30, afterLoad, { timeout: 15000 });
-  await page.evaluate(() => window.__nes.setPaused(true));
-  const actual = await page.evaluate(() => window.__nes.snapshot());
-  check(actual && expected.snapshot && actual.hash === expected.snapshot.hash,
-    `save/load deterministic (${actual && actual.hash} vs ${expected.snapshot && expected.snapshot.hash})`);
+  // 3. Tab must not be captured as a game button; focus navigation works.
+  await page.locator('#screen').click();
+  await page.keyboard.press('Tab');
+  const tabState = await page.evaluate(() => ({
+    tag: document.activeElement && document.activeElement.tagName,
+    bits: window.__nes.keyboardBits,
+  }));
+  check(tabState.bits === 0, 'Tab does not set a game button');
+  check(tabState.tag !== 'BODY', `Tab moves focus (${tabState.tag})`);
 
-  // 4. Touch button pointer events.
-  await page.evaluate(() => window.__nes.setPaused(false));
-  await page.locator('#touch-controls').evaluate((el) => el.classList.remove('hidden'));
+  // 4. Deterministic save / load while paused, using the visible slot buttons
+  //    for saving and loadSlot() + step() for the frame-exact check.
+  await page.locator('#screen').click();
+  await page.evaluate(() => window.__nes.setPaused(true));
+  await page.waitForTimeout(50);
+  const slotSave = page.locator('.slot').nth(0).locator('button', { hasText: 'Save' });
+  const slotLoad = page.locator('.slot').nth(0).locator('button', { hasText: 'Load' });
+  await slotSave.click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Saved slot 1'),
+    null, { timeout: 10000 });
+  check(true, 'Save slot button writes the state');
+  const expected = await page.evaluate(() => {
+    window.__nes.step(30);
+    return window.__nes.snapshot();
+  });
+  const actual = await page.evaluate(async () => {
+    await window.__nes.loadSlot(0);
+    window.__nes.setPaused(true);
+    window.__nes.step(30);
+    return window.__nes.snapshot();
+  });
+  check(expected && actual && expected.hash === actual.hash,
+    `save/load deterministic (${expected && expected.hash} vs ${actual && actual.hash})`);
+  // The visible Load button also works.
+  await page.evaluate(() => window.__nes.setPaused(true));
+  await slotLoad.click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Loaded slot 1'),
+    null, { timeout: 10000 });
+  check(true, 'Load slot button restores the state');
+
+  // 5. Touch buttons: enable via the setting, then pointer events + layout.
+  await page.locator('#screen').click();
+  await page.check('#touch-toggle');
   await page.locator('[data-bit="0x01"]').dispatchEvent('pointerdown', { pointerId: 7 });
   const touchDown = await page.evaluate(() => window.__nes.touchBits);
   check((touchDown & 0x01) === 0x01, 'touch A button sets input bit');
@@ -111,13 +152,65 @@ async function runBrowser(name) {
   const touchUp = await page.evaluate(() => window.__nes.touchBits);
   check((touchUp & 0x01) === 0, 'touch A button clears input bit');
 
-  // 5. Keyboard events do not throw and set input bits.
-  await page.keyboard.down('KeyZ');
-  const keyBits = await page.evaluate(() => window.__nes.keyboardBits);
-  check((keyBits & 0x01) === 0x01, 'keyboard Z sets A bit');
-  await page.keyboard.up('KeyZ');
+  // 6. Touch controls fit common portrait phone widths (no clipped A/B).
+  for (const width of [320, 360, 430]) {
+    await page.setViewportSize({ width, height: 740 });
+    await page.waitForTimeout(50);
+    const mobile = await page.evaluate(() => {
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const a = rect('.round.a');
+      const dpad = rect('.dpad');
+      const ab = rect('.ab');
+      return {
+        innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        aRight: a.right,
+        aLeft: a.left,
+        dpadLeft: dpad.left,
+        abRight: ab.right,
+      };
+    });
+    check(mobile.scrollWidth <= mobile.innerWidth && mobile.aRight <= mobile.innerWidth &&
+      mobile.aLeft >= 0 && mobile.dpadLeft >= 0 && mobile.abRight <= mobile.innerWidth,
+      `touch controls fit ${width}px portrait (scroll ${mobile.scrollWidth}/${mobile.innerWidth})`);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.uncheck('#touch-toggle');
 
-  // 6. Gamepad API mapping (fake gamepad).
+  // 7. Fullscreen keeps the touch controls reachable (when the browser allows
+  //    programmatic fullscreen from a click).
+  await page.locator('#screen').click();
+  await page.check('#touch-toggle');
+  let fullscreen = null;
+  try {
+    await page.click('#fullscreen');
+    await page.waitForFunction(() => document.fullscreenElement || document.webkitFullscreenElement,
+      null, { timeout: 3000 });
+    fullscreen = await page.evaluate(() => {
+      const el = document.fullscreenElement || document.webkitFullscreenElement;
+      return el ? el.className : null;
+    });
+  } catch {
+    fullscreen = null;
+  }
+  if (fullscreen) {
+    const inFullscreen = await page.evaluate(() => {
+      const el = document.fullscreenElement || document.webkitFullscreenElement;
+      return Boolean(el && el.querySelector('#touch-controls') && el.querySelector('.round.a'));
+    });
+    check(inFullscreen, `fullscreen contains the touch controls (${fullscreen})`);
+    await page.click('#exit-fullscreen').catch(() => {});
+    await page.evaluate(() => {
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      }
+    });
+  } else {
+    console.log('  note: programmatic fullscreen did not activate in this browser');
+  }
+  await page.uncheck('#touch-toggle');
+
+  // 8. Gamepad API mapping (fake gamepad).
   await page.evaluate(() => {
     const fake = {
       connected: true,
@@ -130,29 +223,42 @@ async function runBrowser(name) {
   await page.waitForTimeout(150);
   const padBits = await page.evaluate(() => window.__nes.gamepadBits);
   check((padBits & 0x01) === 0x01, 'gamepad A button maps to A bit');
+  await page.evaluate(() => {
+    navigator.getGamepads = () => [];
+  });
 
-  // 7. Audio context unlock.
-  await page.click('#screen-wrap');
-  await page.waitForTimeout(200);
-  const audioState = await page.evaluate(() => window.__nes.audioState);
+  // 9. Audio: a click must unlock the AudioContext and produce samples.
+  await page.locator('#screen').click();
+  await page.waitForTimeout(300);
+  const audio = await page.evaluate(() => ({
+    state: window.__nes.audioState,
+    samples: window.__nes.audioSamples,
+  }));
   if (name === 'firefox') {
     // Headless Firefox without an audio device keeps AudioContext suspended
     // even after a user gesture; report it without failing the run.
-    console.log(`  note: audio context ${audioState} (headless Firefox without an audio backend)`);
+    console.log(`  note: audio context ${audio.state} (headless Firefox without an audio backend)`);
   } else {
-    check(audioState === 'running', `audio context running (${audioState})`);
+    check(audio.state === 'running', `audio context running (${audio.state})`);
   }
+  check(audio.samples > 0, `audio samples produced (${audio.samples})`);
 
-  // 8. Region change recreates the emulator.
+  // 10. Region change recreates the emulator.
   await page.selectOption('#region', 'pal');
-  await page.waitForFunction(() => window.__nes.emulator && window.__nes.emulator.region() === 'pal', null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__nes.emulator && window.__nes.emulator.region() === 'pal',
+    null, { timeout: 10000 });
   await page.waitForFunction(() => window.__nes.frames >= 10, null, { timeout: 10000 });
-  const pal = await page.evaluate(() => ({ fps: window.__nes.emulator.frames_per_second(), region: window.__nes.emulator.region() }));
-  check(pal.region === 'pal' && Math.abs(pal.fps - 50.007) < 0.1, `PAL timing (${pal.fps.toFixed(3)} fps)`);
+  const pal = await page.evaluate(() => ({
+    fps: window.__nes.emulator.frames_per_second(),
+    region: window.__nes.emulator.region(),
+  }));
+  check(pal.region === 'pal' && Math.abs(pal.fps - 50.007) < 0.1,
+    `PAL timing (${pal.fps.toFixed(3)} fps)`);
   await page.selectOption('#region', 'ntsc');
-  await page.waitForFunction(() => window.__nes.emulator && window.__nes.emulator.region() === 'ntsc', null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__nes.emulator && window.__nes.emulator.region() === 'ntsc',
+    null, { timeout: 10000 });
 
-  // 9. Reload: settings + last ROM + save slot persist (IndexedDB/localStorage).
+  // 11. Reload: settings + last ROM + save slot persist (IndexedDB/localStorage).
   await page.reload({ waitUntil: 'load' });
   await page.waitForFunction(() => window.__nes && window.__nes.ready, null, { timeout: 30000 });
   await page.waitForFunction(() => window.__nes.frames >= 20, null, { timeout: 20000 });
@@ -161,6 +267,35 @@ async function runBrowser(name) {
   check(restored.region === 'ntsc', 'region setting persisted');
   const loaded = await page.evaluate(() => window.__nes.loadSlot(0));
   check(loaded === true, 'save slot persisted across reload');
+
+  // 12. A state recorded at 48 kHz loads correctly when the page's
+  //     AudioContext samples at 44.1 kHz: the core adopts the context rate.
+  // Same browser context (shared IndexedDB); bring it to front so the
+  // background tab's requestAnimationFrame is not throttled.
+  const page2 = await context.newPage();
+  await page2.bringToFront();
+  await page2.addInitScript(() => {
+    const Native = window.AudioContext || window.webkitAudioContext;
+    if (!Native) return;
+    const Wrapped = class extends Native {
+      constructor(...args) {
+        super(...args);
+        Object.defineProperty(this, 'sampleRate', { value: 44100, configurable: true });
+      }
+    };
+    window.AudioContext = Wrapped;
+    window.webkitAudioContext = Wrapped;
+  });
+  await page2.goto(baseUrl, { waitUntil: 'load' });
+  await page2.waitForFunction(() => window.__nes && window.__nes.ready, null, { timeout: 30000 });
+  await page2.waitForFunction(() => window.__nes.frames >= 10, null, { timeout: 20000 });
+  const crossRate = await page2.evaluate(async () => {
+    const loaded = await window.__nes.loadSlot(0);
+    return { loaded, rate: window.__nes.sampleRate };
+  });
+  check(crossRate.loaded === true && crossRate.rate === 44100,
+    `cross-rate state load adopts the AudioContext rate (${crossRate.rate} Hz)`);
+  await page2.close();
 
   check(errors.length === 0, `no console/page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
   await browser.close();

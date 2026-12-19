@@ -34,7 +34,8 @@ const KEY_BITS = {
   KeyZ: BUTTON.A,
   KeyX: BUTTON.B,
   Enter: BUTTON.START,
-  Tab: BUTTON.SELECT,
+  // Tab is intentionally not mapped: keyboard users need it for focus
+  // navigation. Right Shift is the Select button on the web frontend.
   ShiftRight: BUTTON.SELECT,
 };
 
@@ -43,10 +44,14 @@ const DB_NAME = 'nes-web';
 const DB_VERSION = 1;
 const SLOT_COUNT = 6;
 const MAX_FRAMES_PER_UI_TICK = 4;
+// NES ROMs are at most a few MiB; reject accidental giant files before
+// reading them into memory.
+const MAX_ROM_BYTES = 8 * 1024 * 1024;
 
 const $ = (id) => document.getElementById(id);
 
 const dom = {
+  stage: document.querySelector('.stage'),
   screen: $('screen'),
   screenWrap: $('screen-wrap'),
   dropHint: $('drop-hint'),
@@ -56,6 +61,7 @@ const dom = {
   save: $('save'),
   load: $('load'),
   fullscreen: $('fullscreen'),
+  exitFullscreen: $('exit-fullscreen'),
   touchControls: $('touch-controls'),
   touchToggle: $('touch-toggle'),
   status: $('status'),
@@ -88,6 +94,9 @@ const state = {
   audioCtx: null,
   audioNode: null,
   audioReady: false,
+  audioWanted: false,
+  audioInit: null,
+  audioSamples: 0,
   db: null,
   memoryFallback: new Map(),
   slotKeys: new Set(),
@@ -152,23 +161,41 @@ function openDatabase() {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
     let request;
     try {
       request = indexedDB.open(DB_NAME, DB_VERSION);
     } catch (error) {
       console.warn('IndexedDB unavailable:', error);
-      resolve(null);
+      finish(null);
       return;
     }
+    // Never let a blocked/locked database stall startup: fall back to
+    // in-memory storage instead.
+    timer = setTimeout(() => {
+      console.warn('IndexedDB open timed out; using in-memory storage');
+      finish(null);
+    }, 3000);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('saves')) db.createObjectStore('saves');
       if (!db.objectStoreNames.contains('roms')) db.createObjectStore('roms');
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => finish(request.result);
     request.onerror = () => {
       console.warn('IndexedDB open failed:', request.error);
-      resolve(null);
+      finish(null);
+    };
+    request.onblocked = () => {
+      console.warn('IndexedDB open blocked');
+      finish(null);
     };
   });
 }
@@ -277,8 +304,15 @@ async function setupAudio() {
     });
     state.audioNode.connect(state.audioCtx.destination);
     state.audioReady = true;
+    adoptAudioSampleRate();
+    if (state.audioWanted) {
+      state.audioCtx.resume().catch((error) => console.warn('audio resume failed:', error));
+    }
   } catch (error) {
     console.warn('audio setup failed:', error);
+    if (state.audioCtx) {
+      state.audioCtx.close().catch(() => {});
+    }
     state.audioCtx = null;
     state.audioNode = null;
     state.audioReady = false;
@@ -286,7 +320,22 @@ async function setupAudio() {
   setAudioStatus();
 }
 
+function ensureAudioSetup() {
+  if (!state.audioInit) {
+    state.audioInit = setupAudio().finally(() => {
+      state.audioInit = null;
+    });
+  }
+  return state.audioInit;
+}
+
 function unlockAudio() {
+  state.audioWanted = true;
+  if (!state.audioReady) {
+    // A failed initial setup is retried on the next user gesture.
+    ensureAudioSetup();
+    return;
+  }
   if (state.audioCtx && state.audioCtx.state !== 'running') {
     state.audioCtx
       .resume()
@@ -295,16 +344,34 @@ function unlockAudio() {
   }
 }
 
+function adoptAudioSampleRate() {
+  // Loaded states carry the sample rate they were recorded at; the worklet
+  // always consumes at the AudioContext rate, so keep the core aligned.
+  if (!state.emulator || !state.audioCtx) return;
+  if (state.emulator.sample_rate() !== state.audioCtx.sampleRate) {
+    state.emulator.set_sample_rate(state.audioCtx.sampleRate);
+    clearAudioQueue();
+  }
+}
+
+function clearAudioQueue() {
+  if (state.audioNode) {
+    state.audioNode.port.postMessage({ clear: true });
+  }
+}
+
 function pushAudio() {
   if (!state.audioReady || !state.audioNode || !state.emulator) {
     return;
   }
-  const volume = state.settings.volume;
-  if (volume <= 0) {
-    return;
-  }
+  // Always drain the core buffer (bounded at two seconds) even at volume 0.
   const samples = state.emulator.drain_audio();
   if (samples.length === 0) {
+    return;
+  }
+  state.audioSamples += samples.length;
+  const volume = state.settings.volume;
+  if (volume <= 0) {
     return;
   }
   if (volume !== 1) {
@@ -319,8 +386,14 @@ function pushAudio() {
 
 function isEditable(target) {
   if (!(target instanceof Element)) return false;
+  if (target.isContentEditable) return true;
   const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target.isContentEditable;
+  if (tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') return true;
+  if (tag === 'INPUT') {
+    const type = (target.getAttribute('type') || 'text').toLowerCase();
+    return !['range', 'checkbox', 'radio', 'button', 'submit', 'file'].includes(type);
+  }
+  return false;
 }
 
 function keyboardBits() {
@@ -375,6 +448,10 @@ function loadRom(bytes, name) {
     setStatus('Empty ROM file', true);
     return false;
   }
+  if (bytes.length > MAX_ROM_BYTES) {
+    setStatus(`ROM too large (${formatBytes(bytes.length)}; max ${formatBytes(MAX_ROM_BYTES)})`, true);
+    return false;
+  }
   const sampleRate = state.audioCtx ? state.audioCtx.sampleRate : 48000;
   let emulator;
   try {
@@ -395,6 +472,8 @@ function loadRom(bytes, name) {
   state.romBytes = bytes;
   state.romName = name || 'rom.nes';
   state.romHash = emulator.rom_hash();
+  state.audioSamples = 0;
+  clearAudioQueue();
   state.paused = false;
   state.emulatedFrames = 0;
   state.fps = 0;
@@ -424,10 +503,12 @@ async function saveSlot(slot) {
     setStatus('Load a ROM first', true);
     return false;
   }
+  // Capture the key before awaiting: the ROM could change during the write.
+  const key = slotKey(slot);
   try {
     const bytes = state.emulator.save_state();
-    await storeSet('saves', slotKey(slot), bytes);
-    state.slotKeys.add(slotKey(slot));
+    await storeSet('saves', key, bytes);
+    state.slotKeys.add(key);
     renderSlots();
     setStatus(`Saved slot ${slot + 1} (${formatBytes(bytes.length)})`);
     return true;
@@ -442,18 +523,32 @@ async function loadSlot(slot) {
     setStatus('Load a ROM first', true);
     return false;
   }
+  const key = slotKey(slot);
+  const emulator = state.emulator;
   try {
-    const bytes = await storeGet('saves', slotKey(slot));
+    const bytes = await storeGet('saves', key);
     if (!bytes) {
       setStatus(`Slot ${slot + 1} is empty`);
       return false;
     }
-    state.emulator.load_state(bytes);
+    if (state.emulator !== emulator) {
+      setStatus('ROM changed while loading the slot', true);
+      return false;
+    }
+    emulator.load_state(bytes);
+    // The loaded state may carry a different region/sample rate. Region is
+    // reflected in the UI; the sample rate is aligned with the audio output
+    // so pitch and speed stay correct.
+    adoptAudioSampleRate();
+    emulator.drain_audio();
+    clearAudioQueue();
+    state.audioSamples = 0;
     state.paused = false;
     state.accumulator = 0;
     state.lastTime = 0;
-    // The loaded state may carry a different region/sample rate.
-    const region = state.emulator.region();
+    state.fpsWindowStart = 0;
+    state.fpsWindowFrames = 0;
+    const region = emulator.region();
     if (region !== state.settings.region) {
       state.settings.region = region;
       dom.region.value = region;
@@ -534,12 +629,19 @@ function frameLoop(now) {
   if (state.paused) {
     state.lastTime = now;
     state.accumulator = 0;
+    state.fpsWindowStart = now;
+    state.fpsWindowFrames = state.emulatedFrames;
+    state.fps = 0;
+    if (now - state.lastStatsUpdate >= 250) {
+      state.lastStatsUpdate = now;
+      updateStats(now);
+    }
     return;
   }
   if (state.lastTime === 0) {
     state.lastTime = now;
     state.fpsWindowStart = now;
-    state.fpsWindowFrames = 0;
+    state.fpsWindowFrames = state.emulatedFrames;
   }
   let dt = (now - state.lastTime) / 1000;
   state.lastTime = now;
@@ -547,6 +649,8 @@ function frameLoop(now) {
   state.accumulator += dt;
 
   const frameSeconds = 1 / emulator.frames_per_second();
+  // Cap the total backlog (e.g. background throttling) as well as per tick.
+  state.accumulator = Math.min(state.accumulator, frameSeconds * MAX_FRAMES_PER_UI_TICK);
   let ran = 0;
   const started = performance.now();
   while (state.accumulator >= frameSeconds && ran < MAX_FRAMES_PER_UI_TICK) {
@@ -584,6 +688,9 @@ function bindEvents() {
   dom.romFile.addEventListener('change', async () => {
     const file = dom.romFile.files && dom.romFile.files[0];
     dom.romFile.value = '';
+    // The hidden input must not keep focus: otherwise every game key would be
+    // treated as "typing" and swallowed (and Enter would reopen the picker).
+    dom.romFile.blur();
     if (!file) return;
     try {
       const buffer = await file.arrayBuffer();
@@ -598,14 +705,21 @@ function bindEvents() {
     state.paused = !state.paused;
     state.accumulator = 0;
     state.lastTime = 0;
+    state.fpsWindowStart = 0;
+    state.fpsWindowFrames = 0;
     updatePauseButton();
   });
 
   dom.reset.addEventListener('click', () => {
     if (!state.emulator) return;
     state.emulator.reset();
+    state.emulator.drain_audio();
+    clearAudioQueue();
+    state.audioSamples = 0;
     state.accumulator = 0;
     state.lastTime = 0;
+    state.fpsWindowStart = 0;
+    state.fpsWindowFrames = 0;
     draw();
     setStatus('Reset');
   });
@@ -613,16 +727,32 @@ function bindEvents() {
   dom.save.addEventListener('click', () => saveSlot(0));
   dom.load.addEventListener('click', () => loadSlot(0));
 
-  dom.fullscreen.addEventListener('click', () => {
-    const target = dom.screenWrap;
-    if (document.fullscreenElement) {
+  const fullscreenElement = () =>
+    document.fullscreenElement || document.webkitFullscreenElement || null;
+  const exitFullscreen = () => {
+    if (document.exitFullscreen) {
       document.exitFullscreen().catch(() => {});
+    } else if (document.webkitExitFullscreen) {
+      document.webkitExitFullscreen();
+    }
+  };
+  // Fullscreen the whole stage so the virtual touch controls stay usable.
+  dom.fullscreen.addEventListener('click', () => {
+    const target = dom.stage;
+    if (fullscreenElement()) {
+      exitFullscreen();
     } else if (target.requestFullscreen) {
       target.requestFullscreen().catch(() => {});
     } else if (target.webkitRequestFullscreen) {
       target.webkitRequestFullscreen();
     }
   });
+  dom.exitFullscreen.addEventListener('click', exitFullscreen);
+  const onFullscreenChange = () => {
+    dom.fullscreen.textContent = fullscreenElement() ? 'Exit fullscreen' : 'Fullscreen';
+  };
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
   dom.volume.addEventListener('input', () => {
     const value = Number(dom.volume.value);
@@ -664,7 +794,25 @@ function bindEvents() {
       event.preventDefault();
     }
   });
-  window.addEventListener('blur', () => state.pressedKeys.clear());
+  window.addEventListener('blur', () => {
+    state.pressedKeys.clear();
+    state.touchBits = 0;
+    for (const button of document.querySelectorAll('.pressed')) {
+      button.classList.remove('pressed');
+    }
+  });
+  // If the file picker is cancelled the input can keep focus; release it when
+  // the window regains focus.
+  window.addEventListener('focus', () => {
+    if (document.activeElement === dom.romFile) {
+      dom.romFile.blur();
+    }
+  });
+  // Clicking buttons should not leave keyboard focus on them, so that game
+  // keys keep working (Enter/Space would otherwise re-trigger the button).
+  for (const button of document.querySelectorAll('button')) {
+    button.addEventListener('click', () => button.blur());
+  }
 
   // Touch / pointer buttons.
   for (const button of document.querySelectorAll('[data-bit]')) {
@@ -745,7 +893,7 @@ async function main() {
   imageData = canvasContext.createImageData(FRAME_WIDTH, FRAME_HEIGHT);
   loadSettings();
   bindEvents();
-  await setupAudio();
+  await ensureAudioSetup();
   state.db = await openDatabase();
   await refreshSlotKeys();
 
@@ -765,10 +913,29 @@ async function main() {
     saveSlot,
     loadSlot,
     snapshot: frameSnapshot,
+    // Run frames synchronously (used by the deterministic save/load test).
+    step: (frames) => {
+      if (!state.emulator) return 0;
+      const wasPaused = state.paused;
+      state.paused = true;
+      let ran = 0;
+      for (let i = 0; i < frames; i++) {
+        state.emulator.set_buttons(currentButtons());
+        state.emulator.run_frame();
+        pushAudio();
+        state.emulatedFrames++;
+        ran++;
+      }
+      draw();
+      state.paused = wasPaused;
+      return ran;
+    },
     setPaused: (paused) => {
       state.paused = Boolean(paused);
       state.accumulator = 0;
       state.lastTime = 0;
+      state.fpsWindowStart = 0;
+      state.fpsWindowFrames = 0;
       updatePauseButton();
     },
     get emulator() {
@@ -794,6 +961,12 @@ async function main() {
     },
     get audioState() {
       return state.audioCtx ? state.audioCtx.state : 'none';
+    },
+    get audioSamples() {
+      return state.audioSamples;
+    },
+    get sampleRate() {
+      return state.emulator ? state.emulator.sample_rate() : 0;
     },
     get touchBits() {
       return state.touchBits;

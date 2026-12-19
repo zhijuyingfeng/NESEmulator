@@ -170,7 +170,7 @@ GitHub Actions（或自建）矩阵：
 | iOS/macOS 必须在 Mac 上构建签名 | 当前 Pi 无法出 Apple 包 | 买/借 Mac，或用 GitHub Actions macOS runner；尽早做 iOS 模拟器验证 |
 | Windows MSVC 交叉编译环境 | 构建麻烦 | 优先用 Windows runner/虚拟机；`cargo-xwin` 作为备选 |
 | 音频延迟/卡顿 | 体验差 | SPSC 环形缓冲 + 音频驱动节拍 + 动态速率控制；在真机（尤其 Android 低端机、鸿蒙）实测 |
-| Web 性能与体积 | 体验/加载慢 | LTO + `wasm-opt -O3`（约 121 KB wasm）；单线程 wasm 已足够 NES（Pi 4 上约 10–12 ms/帧）；必要时切 Emscripten/SDL3 或加 WebGL 渲染 |
+| Web 性能与体积 | 体验/加载慢 | LTO + `wasm-opt -O3`（约 121 KB wasm）；单线程 wasm 已足够 NES（Pi 4 上约 10–12 ms/帧，桌面/Apple Silicon 更快）；必要时切 Emscripten/SDL3 或加 WebGL 渲染 |
 | 准确度实现拖垮进度 | 长期做不完 | 明确准确度目标（建议先对标“能正常跑大多数商业游戏 + 通过 nestest/blargg”），用测试 ROM 做门槛；Mapper 按优先级增量做 |
 | ROM/版权 | 上架风险 | 不内置任何 ROM；只提供导入；文档与商店描述强调用户自备合法 ROM |
 | Rust 版本迭代/OHOS 目标回归 | 构建中断 | 在 `Cargo.toml` 固定 `rust-version = "1.85"`；CI 使用 stable 并加 OHOS target 编译检查（尚未引入 `rust-toolchain.toml`） |

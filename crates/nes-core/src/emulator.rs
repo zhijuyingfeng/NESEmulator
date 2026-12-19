@@ -98,6 +98,21 @@ impl Emulator {
         self.bus.buffered_audio_samples()
     }
 
+    /// Change the audio sample rate for subsequent frames.
+    ///
+    /// The current machine state is preserved; buffered samples at the old
+    /// rate are discarded. Hosts that change output device sample rate (or load
+    /// a state recorded at another rate) can adapt without rebuilding the
+    /// emulator.
+    pub fn set_audio_sample_rate(&mut self, sample_rate: u32) {
+        let sample_rate = sample_rate.clamp(1, crate::apu::MAX_SAMPLE_RATE);
+        if self.config.sample_rate == sample_rate {
+            return;
+        }
+        self.config.sample_rate = sample_rate;
+        self.bus.set_audio_sample_rate(sample_rate);
+    }
+
     /// Set the pressed buttons for controller `port` (0 or 1).
     pub fn set_buttons(&mut self, port: u8, buttons: Buttons) {
         self.bus.set_buttons(port, buttons);
@@ -186,6 +201,28 @@ mod tests {
         rom[6] = ((mapper & 0x0F) << 4) as u8;
         rom[7] = (mapper & 0xF0) as u8;
         rom
+    }
+
+    #[test]
+    fn set_audio_sample_rate_preserves_machine_state() {
+        let mut emulator = Emulator::new(&nrom_rom(0), EmulatorConfig::default()).unwrap();
+        emulator.run_frame();
+        let cycles = emulator.cpu().cycles();
+        let mut discard = Vec::new();
+        emulator.drain_audio(&mut discard);
+
+        emulator.set_audio_sample_rate(44_100);
+        assert_eq!(emulator.config().sample_rate, 44_100);
+        assert_eq!(emulator.cpu().cycles(), cycles);
+
+        let frame = emulator.run_frame();
+        assert_eq!(frame.pixels().len(), Frame::BYTE_LEN);
+        let mut audio = Vec::new();
+        emulator.drain_audio(&mut audio);
+        assert!(!audio.is_empty());
+
+        emulator.set_audio_sample_rate(u32::MAX);
+        assert_eq!(emulator.config().sample_rate, crate::apu::MAX_SAMPLE_RATE);
     }
 
     #[test]

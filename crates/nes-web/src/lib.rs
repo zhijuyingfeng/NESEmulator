@@ -130,6 +130,16 @@ impl WebEmulator {
         self.emulator.config().region.frames_per_second()
     }
 
+    pub fn sample_rate(&self) -> u32 {
+        self.emulator.config().sample_rate
+    }
+
+    /// Change the output sample rate (e.g. after loading a state recorded at
+    /// another rate) while keeping the machine state.
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        self.emulator.set_audio_sample_rate(sample_rate);
+    }
+
     pub fn mapper(&self) -> u16 {
         self.emulator.cartridge().mapper()
     }
@@ -159,11 +169,59 @@ impl WebEmulator {
 mod tests {
     use super::*;
 
+    fn nrom_rom() -> Vec<u8> {
+        let mut rom = vec![0u8; 16 + 16 * 1024 + 8 * 1024];
+        rom[..4].copy_from_slice(b"NES\x1A");
+        rom[4] = 1; // 16 KiB PRG
+        rom[5] = 1; // 8 KiB CHR
+        // Reset/NMI/IRQ vectors: NROM-128 maps the 16 KiB PRG at $8000 and
+        // $C000; point all vectors at a `JMP $8000` loop at $8000.
+        let prg = 16 + 16 * 1024 - 6;
+        rom[prg..prg + 2].copy_from_slice(&[0x00, 0x80]);
+        rom[prg + 2..prg + 4].copy_from_slice(&[0x00, 0x80]);
+        rom[prg + 4..prg + 6].copy_from_slice(&[0x00, 0x80]);
+        rom[16] = 0x4C;
+        rom[17] = 0x00;
+        rom[18] = 0x80;
+        rom
+    }
+
     #[test]
     fn region_names_and_hash_are_stable() {
         assert_eq!(region_name(Region::Ntsc), "ntsc");
         assert_eq!(region_name(Region::Pal), "pal");
         assert_eq!(region_name(Region::Dendy), "dendy");
         assert_ne!(fnv1a(b"abc"), fnv1a(b"abd"));
+    }
+
+    #[test]
+    fn web_emulator_runs_saves_and_changes_sample_rate() {
+        let rom = nrom_rom();
+        let mut emulator = WebEmulator::new(&rom, "ntsc", 48_000).unwrap();
+        assert_eq!(emulator.mapper(), 0);
+        assert_eq!(emulator.prg_rom_size(), 16 * 1024);
+        assert_eq!(emulator.chr_rom_size(), 8 * 1024);
+        assert!(!emulator.battery());
+        assert_eq!(emulator.rom_hash().len(), 16);
+        assert!(emulator.frame_ptr() != 0);
+        assert_eq!(emulator.frame_len(), 256 * 240 * 4);
+
+        emulator.run_frame();
+        emulator.set_buttons(0x01);
+        let state = emulator.save_state();
+        assert!(!state.is_empty());
+
+        // A second instance created at another rate can load the state; the
+        // web shell then adopts its own AudioContext rate.
+        let mut loaded = WebEmulator::new(&rom, "ntsc", 44_100).unwrap();
+        loaded.load_state(&state).unwrap();
+        assert_eq!(loaded.sample_rate(), 48_000);
+        loaded.set_sample_rate(44_100);
+        assert_eq!(loaded.sample_rate(), 44_100);
+        loaded.run_frame();
+        assert_eq!(loaded.frame_len(), 256 * 240 * 4);
+
+        // Error paths return `JsValue`, which is not constructible on
+        // non-wasm32 test builds; ROM/config validation is covered in nes-core.
     }
 }

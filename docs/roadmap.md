@@ -192,14 +192,18 @@
 
 ### F2：Web（wasm32-unknown-unknown + wasm-bindgen）
 
-- 状态：**已实现**（2026-12-19，见 [f2-web.md](./f2-web.md) 与
+- 状态：**实现完成**（2026-12-19，见 [f2-web.md](./f2-web.md) 与
   [ADR 0002](./adr/0002-web-frontend.md)）：评估 Emscripten/SDL3/egui 方案成本后
   采用路线图允许的退化方案——核心不变、`crates/nes-web`（wasm-bindgen 导出）、
   `web/` 静态前端（Canvas 2D、WebAudio AudioWorklet、IndexedDB 存档、键鼠/
   Gamepad/触屏输入、音量/区域/全屏），CI 用 Playwright 在 Chromium/Firefox/
   WebKit 上冒烟，部署到 GitHub Pages。WASM 约 121 KB（wasm-opt -O3）。
-- `wasm32-unknown-emscripten` + SDL3 Emscripten 端口；`<input type=file>` 导入；IndexedDB/IDBFS 持久化；音频解锁；键盘/触屏/Gamepad API；WASM 体积与性能优化。
-- 若 Emscripten 集成成本高，可退化为 `wasm32-unknown-unknown` + wasm-bindgen + web-sys 薄壳（核心不变），并写 ADR 记录结论。
+- 退出标准证据：Chrome/Firefox 由 Playwright 冒烟和 GitHub Pages 线上站点验证；
+  Safari 由 CI 的现代 WebKit 验证；Safari 真机与持续 60 fps 的验收仍待人工确认
+  （Pi 4 上核心约 10–12 ms/帧，60 fps 有余量）。
+- 原计划：`wasm32-unknown-emscripten` + SDL3 Emscripten 端口；若集成成本高则退化
+  为 `wasm32-unknown-unknown` + wasm-bindgen + web-sys 薄壳（核心不变）并写 ADR。
+  该备选条件已触发并记录在 ADR 0002。
 
 退出标准：Chrome/Firefox/Safari 可玩、60fps、存档可用。
 

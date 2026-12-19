@@ -9,7 +9,8 @@ core v0.1 API 已冻结：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU�
 （含 `.nes` 文件关联）、macOS `.app`/dmg（可选签名与公证），以及三平台 CI 构建与
 tag 发布流程。**F2 Web** 已实现：`crates/nes-web`（wasm-bindgen 导出）+ `web/`
 静态前端（Canvas、WebAudio、IndexedDB 存档、键盘/手柄/触屏输入），CI 用
-Chromium/Firefox/WebKit 冒烟并部署到 GitHub Pages。
+Chromium/Firefox/WebKit 冒烟并部署到 GitHub Pages。浏览器下限为 Safari/iOS 15+、
+Chrome 96+、Firefox 79+。
 
 ## 构建与测试
 
@@ -33,7 +34,7 @@ bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 ```
 
 发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + `SHA256SUMS`）；
-当前版本见 [v0.1.2](https://github.com/zhijuyingfeng/NESEmulator/releases/tag/v0.1.2)。
+当前版本见 [v0.2.0](https://github.com/zhijuyingfeng/NESEmulator/releases/tag/v0.2.0)。
 产物要求：Linux glibc ≥ 2.35（在 Ubuntu 22.04 上构建）、Windows 10+ x64（随包携带
 `vcruntime140.dll`）、macOS 11+ arm64（Intel 需在 x86_64 主机上构建）。
 

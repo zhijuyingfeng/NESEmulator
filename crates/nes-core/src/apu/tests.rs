@@ -460,3 +460,26 @@ fn direct_apu_deserialization_rebuilds_derived_fields() {
         "filter coefficients not rebuilt after direct deserialization"
     );
 }
+
+#[test]
+fn set_sample_rate_keeps_channel_state_and_discards_old_buffer() {
+    let mut apu = test_apu();
+    for _ in 0..1_000 {
+        apu.tick_cpu_cycle();
+    }
+    let cycles = apu.frame_counter.cycles;
+    let parity = apu.half_cycle_parity;
+    let buffered = apu.buffered_samples();
+    assert!(buffered > 0);
+
+    apu.set_sample_rate(44_100);
+    assert_eq!(apu.sample_rate, 44_100);
+    assert_eq!(apu.buffered_samples(), 0);
+    assert_eq!(apu.frame_counter.cycles, cycles);
+    assert_eq!(apu.half_cycle_parity, parity);
+    assert!(apu.timing_matches(Region::Ntsc, 44_100));
+
+    // Same rate is a no-op.
+    apu.set_sample_rate(44_100);
+    assert_eq!(apu.sample_rate, 44_100);
+}

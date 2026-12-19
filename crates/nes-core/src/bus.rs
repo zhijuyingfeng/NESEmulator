@@ -360,6 +360,11 @@ impl Bus {
         self.apu.configure(region.cpu_clock_hz(), sample_rate);
     }
 
+    /// Change the APU output sample rate without resetting the APU.
+    pub fn set_audio_sample_rate(&mut self, sample_rate: u32) {
+        self.apu.set_sample_rate(sample_rate);
+    }
+
     /// Select the PPU/CPU clock ratio and frame scanline count for a region.
     pub fn configure_region(&mut self, region: Region) {
         let (num, den) = region.ppu_dots_per_cpu_cycle();

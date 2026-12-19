@@ -265,12 +265,14 @@ jobs:
         run: |
           curl -fsSL -o /tmp/wasm-bindgen.tar.gz \
             https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  /tmp/wasm-bindgen.tar.gz" | sha256sum -c -
           tar -xzf /tmp/wasm-bindgen.tar.gz -C /tmp
           sudo cp /tmp/wasm-bindgen-*/wasm-bindgen /usr/local/bin/
       - name: Install wasm-opt (binaryen 134)
         run: |
           curl -fsSL -o /tmp/binaryen.tar.gz \
             https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  /tmp/binaryen.tar.gz" | sha256sum -c -
           tar -xzf /tmp/binaryen.tar.gz -C /tmp
           sudo cp /tmp/binaryen-*/bin/wasm-opt /usr/local/bin/
       - name: Build web frontend
@@ -287,10 +289,13 @@ jobs:
           npx playwright install --with-deps chromium firefox webkit
       - name: Run web smoke test (Chromium, Firefox, WebKit)
         run: |
-          python3 -m http.server 8099 --directory dist/web >/tmp/web-server.log 2>&1 &
+          python3 -m http.server 8099 --bind 127.0.0.1 --directory dist/web >/tmp/web-server.log 2>&1 &
           SERVER_PID=$!
           trap 'kill $SERVER_PID' EXIT
-          sleep 1
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8099/ >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
           cd web/test
           NES_WEB_URL=http://127.0.0.1:8099/ \
             NES_ROM="$GITHUB_WORKSPACE/tests/roms/nestest.nes" \
@@ -358,10 +363,11 @@ jobs:
         run: |
           cd dist
           zip -qr "NES-Emulator-${GITHUB_REF_NAME#v}-web.zip" web
+          rm -rf web
       - name: Checksums
         run: |
           cd dist
-          sha256sum * > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS
           cat SHA256SUMS
       - name: Create release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

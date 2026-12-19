@@ -13,6 +13,12 @@ class NesAudioProcessor extends AudioWorkletProcessor {
     this.count = 0;
     this.port.onmessage = (event) => {
       const samples = event.data;
+      if (samples && samples.clear) {
+        this.count = 0;
+        this.readIndex = 0;
+        this.writeIndex = 0;
+        return;
+      }
       if (!samples || samples.length === 0) {
         return;
       }

@@ -715,6 +715,21 @@ impl Apu {
         *self = Self::new(cpu_clock_hz, sample_rate);
     }
 
+    /// Change the output sample rate while keeping the current APU state.
+    ///
+    /// Buffered samples are discarded (they are at the old rate); the sample
+    /// phase restarts at zero and the filter coefficients are recomputed.
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let sample_rate = sample_rate.clamp(1, MAX_SAMPLE_RATE);
+        if self.sample_rate == sample_rate {
+            return;
+        }
+        self.sample_rate = sample_rate;
+        self.sample_accumulator = 0;
+        self.buffer.clear();
+        self.refresh_derived();
+    }
+
     /// Write an APU/IO register ($4000-$4013, $4015, $4017).
     pub fn write_register(&mut self, addr: u16, value: u8) {
         match addr {

@@ -10,4 +10,4 @@ if [ ! -f "$DIR/index.html" ]; then
     echo "error: $DIR/index.html not found; run ./scripts/build-web.sh first" >&2
     exit 1
 fi
-exec python3 -m http.server "$PORT" --directory "$DIR"
+exec python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$DIR"

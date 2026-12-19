@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#11131c">
   <title>NES Emulator</title>
   <link rel="icon" href="icon.png">
@@ -25,10 +25,11 @@
     <section class="stage">
       <div id="screen-wrap">
         <canvas id="screen" width="256" height="240" aria-label="NES screen"></canvas>
+        <button id="exit-fullscreen" type="button">Exit fullscreen</button>
         <div id="drop-hint">Drop a <code>.nes</code> ROM here, or use <b>Open ROM</b></div>
       </div>
 
-      <div id="touch-controls" class="touch hidden" aria-label="Touch controls">
+      <div id="touch-controls" class="touch hidden" role="group" aria-label="Touch controls">
         <div class="dpad">
           <button class="pad up" data-bit="0x10" type="button" aria-label="Up">▲</button>
           <button class="pad left" data-bit="0x40" type="button" aria-label="Left">◀</button>
@@ -47,7 +48,7 @@
     </section>
 
     <aside class="panel">
-      <div id="status" class="status">No ROM loaded</div>
+      <div id="status" class="status" role="status" aria-live="polite">No ROM loaded</div>
       <div class="rows">
         <div class="row"><span>ROM</span><span id="rom-name">-</span></div>
         <div class="row"><span>Cartridge</span><span id="rom-info">-</span></div>
@@ -79,7 +80,7 @@
 
       <h2>Controls</h2>
       <ul class="help">
-        <li>Keyboard: arrows/WASD = D-pad, Z = A, X = B, Enter = Start, Tab = Select</li>
+        <li>Keyboard: arrows/WASD = D-pad, Z = A, X = B, Enter = Start, Right Shift = Select (Tab still moves focus)</li>
         <li>Gamepad: A/Cross = A, B/Circle = B, Back/Share = Select, Start/Options = Start, D-pad + left stick</li>
         <li>Touch: on-screen buttons when enabled (default on for touch screens)</li>
         <li>ROMs and save states stay in this browser (IndexedDB); nothing is uploaded.</li>

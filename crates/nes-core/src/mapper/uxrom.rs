@@ -1,6 +1,6 @@
 //! UxROM (iNES mapper 2): switchable 16 KiB PRG bank at $8000, fixed last bank at $C000.
 
-use super::{Mapper, chr_read, chr_write, prg_ram_read, prg_ram_write};
+use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -30,12 +30,12 @@ impl Mapper for UxRom {
         let prg = cart.prg_rom();
         let banks = (prg.len() / 0x4000).max(1);
         let bank = if addr.get() < 0xC000 {
-            usize::from(self.bank) % banks
+            bank_index(usize::from(self.bank), banks)
         } else {
             banks - 1
         };
         let offset = bank * 0x4000 + usize::from(addr.get() & 0x3FFF);
-        Some(prg[offset % prg.len()])
+        Some(prg[wrap_index(offset, prg.len())])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {

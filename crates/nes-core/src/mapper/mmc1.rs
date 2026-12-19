@@ -1,6 +1,6 @@
 //! MMC1 / SxROM (iNES mapper 1).
 
-use super::{Mapper, chr_read, chr_write, prg_ram_read, prg_ram_write};
+use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -51,14 +51,14 @@ impl Mmc1 {
         }
         if self.control & 0x10 == 0 {
             let banks = (chr.len() / 0x2000).max(1);
-            let bank = usize::from(self.chr0 >> 1) % banks;
+            let bank = bank_index(usize::from(self.chr0 >> 1), banks);
             bank * 0x2000 + usize::from(addr & 0x1FFF)
         } else {
             let banks = (chr.len() / 0x1000).max(1);
             let bank = if addr & 0x1000 == 0 {
-                usize::from(self.chr0) % banks
+                bank_index(usize::from(self.chr0), banks)
             } else {
-                usize::from(self.chr1) % banks
+                bank_index(usize::from(self.chr1), banks)
             };
             bank * 0x1000 + usize::from(addr & 0x0FFF)
         }
@@ -109,9 +109,10 @@ impl Mapper for Mmc1 {
                     base + half_banks - 1
                 }
             }
-        } % banks;
+        };
+        let bank = wrap_index(bank, banks);
         let offset = bank * 0x4000 + usize::from(addr.get() & 0x3FFF);
-        Some(prg[offset % prg.len()])
+        Some(prg[wrap_index(offset, prg.len())])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {

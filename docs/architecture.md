@@ -122,6 +122,11 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - 每个 PPU dot 维护单调 cycle 计数并向 mapper 通知 A12 电平变化：渲染期间由
   background/sprite pattern fetch 相位和 `$2000` 表选择产生；非渲染期间由 `v`
   的 bit 12 产生（支持 MMC3 测试 ROM 通过 `$2006/$2007` 手动 clock A12）。
+- 渲染性能：调色板输出使用 16×64 RGBA 查表；背景在行首按 tile 缓存到
+  `bg_line`（每 8 像素取一次 pattern），精灵在行首展开为 256 项 `sprite_line`；
+  渲染期间 A12 只在 fetch 相位边界（`(dot-1)%8 == 0/4`）求值。逐行缓存由滚动
+  快照派生，不写入存档，读档后按当前行重建；行中 mask/滚动变化回退到逐像素
+  路径。mid-scanline 写入与真实硬件流水线的差异仍属已记录的近似。
 
 ### PPU 已知限制（C2 记录）
 
@@ -248,6 +253,14 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - `Emulator::reset` 复位手柄、mapper 和 open bus，保留内部 RAM（与硬件一致）。
 - 帧边界由 `run_frame` 返回；音频采样由 `sample_rate` 与区域 CPU 时钟的整数
   累加器生成，`drain_audio` 负责取走。前端 pacing 不属于 core。
+- 帧边界与 `$2002` VBL 抑制解耦：在 VBlank dot 读取 `$2002` 只抑制状态位/NMI，
+  帧仍算完成；`run_frame` 进入时清除旧标志，保证调试器步进越过 VBlank 后仍运行
+  完整一帧。
+- 音频缓冲上限为 2 秒采样，宿主长期不 drain 时丢弃最旧样本；`Emulator::new`
+  把 `sample_rate` 归一化到 `1..=768000`，`load_state` 同样校验该范围。
+- `Mapper: Send`，因此 `Emulator`、`Bus`、`Cpu` 均为 `Send`，可移入独立线程或
+  `Arc<Mutex<_>>`（F0 音频线程需要）。
+- workspace 的 release profile 启用 `lto = "thin"` 与 `codegen-units = 1`。
 - core v0.1 对外 API 在本阶段冻结；`docs/core-v0.1.md` 汇总验收结果与已记录差异。
 
 ## 无头工具

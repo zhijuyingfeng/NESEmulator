@@ -1,6 +1,6 @@
 //! NROM (iNES mapper 0): no bank switching.
 
-use super::Mapper;
+use super::{Mapper, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 
@@ -22,21 +22,21 @@ impl Mapper for Nrom {
         if (0x6000..=0x7FFF).contains(&addr.get()) {
             let ram = cart.prg_ram();
             let offset = usize::from(addr.get() - 0x6000);
-            return Some(ram[offset % ram.len()]);
+            return Some(ram[wrap_index(offset, ram.len())]);
         }
         let offset = usize::from(addr.get().checked_sub(0x8000)?);
         let prg = cart.prg_rom();
         if prg.is_empty() {
             return None;
         }
-        Some(prg[offset % prg.len()])
+        Some(prg[wrap_index(offset, prg.len())])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
         if (0x6000..=0x7FFF).contains(&addr.get()) {
             let ram = cart.prg_ram_mut();
             let offset = usize::from(addr.get() - 0x6000);
-            ram[offset % ram.len()] = value;
+            ram[wrap_index(offset, ram.len())] = value;
         }
         // NROM has no mapper registers. Trainer mapping is added later.
     }
@@ -47,7 +47,7 @@ impl Mapper for Nrom {
             return 0;
         }
         let index = usize::from(addr.get() & 0x1FFF);
-        chr[index % chr.len()]
+        chr[wrap_index(index, chr.len())]
     }
 
     fn ppu_write(&mut self, addr: PpuAddr, value: u8, cart: &mut Cartridge) {
@@ -58,7 +58,7 @@ impl Mapper for Nrom {
         if len == 0 {
             return;
         }
-        let index = usize::from(addr.get() & 0x1FFF) % len;
+        let index = wrap_index(usize::from(addr.get() & 0x1FFF), len);
         cart.chr_mut()[index] = value;
     }
 

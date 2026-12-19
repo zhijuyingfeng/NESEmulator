@@ -69,6 +69,7 @@ pub(super) const PALETTE: [[u8; 3]; 64] = [
 ];
 
 /// Convert a 6-bit palette entry to RGB, applying grayscale and emphasis.
+#[cfg(test)]
 pub(super) fn rgb(color_index: u8, grayscale: bool, emphasis: u8) -> [u8; 3] {
     let index = if grayscale {
         color_index & 0x30
@@ -91,4 +92,47 @@ pub(super) fn rgb(color_index: u8, grayscale: bool, emphasis: u8) -> [u8; 3] {
     }
 
     [r, g, b]
+}
+
+/// Precomputed RGBA output table for all 16 grayscale/emphasis variants.
+///
+/// Variant index is `(mask & 0x01) | (((mask >> 5) & 0x07) << 1)`; the second
+/// index is the 6-bit palette entry. This replaces per-pixel grayscale and
+/// emphasis arithmetic in the renderer with one table lookup.
+pub(super) const RGBA_LUT: [[u8; 4]; 16 * 64] = build_rgba_lut();
+
+const fn build_rgba_lut() -> [[u8; 4]; 16 * 64] {
+    let mut table = [[0u8; 4]; 16 * 64];
+    let mut variant = 0usize;
+    while variant < 16 {
+        let grayscale = variant & 1 != 0;
+        let emphasis = ((variant >> 1) & 0x07) as u8;
+        let mut entry = 0usize;
+        while entry < 64 {
+            let index = if grayscale { entry & 0x30 } else { entry };
+            let [mut r, mut g, mut b] = PALETTE[index];
+            if emphasis != 0 {
+                if emphasis & 0x01 == 0 {
+                    r = (r as u16 * 3 / 4) as u8;
+                }
+                if emphasis & 0x02 == 0 {
+                    g = (g as u16 * 3 / 4) as u8;
+                }
+                if emphasis & 0x04 == 0 {
+                    b = (b as u16 * 3 / 4) as u8;
+                }
+            }
+            table[variant * 64 + entry] = [r, g, b, 255];
+            entry += 1;
+        }
+        variant += 1;
+    }
+    table
+}
+
+/// Look up the RGBA value for a palette entry and the current PPUMASK.
+#[inline]
+pub(super) fn rgba(entry: u8, mask: u8) -> [u8; 4] {
+    let variant = usize::from(mask & 0x01) | (usize::from((mask >> 5) & 0x07) << 1);
+    RGBA_LUT[variant * 64 + usize::from(entry & 0x3F)]
 }

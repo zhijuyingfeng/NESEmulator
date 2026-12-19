@@ -1,6 +1,6 @@
 //! MMC3 / TxROM (iNES mapper 4).
 
-use super::{Mapper, chr_read, chr_write, prg_ram_read, prg_ram_write};
+use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -89,7 +89,7 @@ impl Mmc3 {
             (true, 0xC000..=0xDFFF) => r6,
             (true, _) => last,
         };
-        bank % banks
+        bank_index(bank, banks)
     }
 
     fn chr_bank_offset(&self, addr: u16) -> (usize, usize) {
@@ -159,7 +159,7 @@ impl Mapper for Mmc3 {
         let prg = cart.prg_rom();
         let bank = self.prg_bank(addr.get(), cart);
         let offset = bank * 0x2000 + usize::from(addr.get() & 0x1FFF);
-        Some(prg[offset % prg.len()])
+        Some(prg[wrap_index(offset, prg.len())])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
@@ -206,7 +206,7 @@ impl Mapper for Mmc3 {
         let (bank, offset_in_bank) = self.chr_bank_offset(addr.get());
         let chr = cart.chr();
         let banks = (chr.len() / 0x400).max(1);
-        let bank = bank % banks;
+        let bank = bank_index(bank, banks);
         chr_read(cart, bank * 0x400 + offset_in_bank)
     }
 
@@ -217,7 +217,7 @@ impl Mapper for Mmc3 {
         let (bank, offset_in_bank) = self.chr_bank_offset(addr.get());
         let chr = cart.chr();
         let banks = (chr.len() / 0x400).max(1);
-        let bank = bank % banks;
+        let bank = bank_index(bank, banks);
         chr_write(cart, bank * 0x400 + offset_in_bank, value);
     }
 

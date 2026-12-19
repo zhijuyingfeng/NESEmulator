@@ -22,7 +22,7 @@ pub use uxrom::UxRom;
 ///
 /// Implementations receive the cartridge on every access so ROM and CHR memory
 /// stay owned by the bus, with no shared ownership or interior mutability.
-pub trait Mapper: fmt::Debug {
+pub trait Mapper: fmt::Debug + Send {
     /// Map a CPU read in `$4020-$FFFF`. Returns `None` for unmapped addresses
     /// (the bus then supplies open bus).
     fn cpu_read(&mut self, addr: CpuAddr, cart: &mut Cartridge) -> Option<u8>;
@@ -86,7 +86,14 @@ pub fn create(cart: &Cartridge) -> Result<Box<dyn Mapper>, RomError> {
 pub(crate) fn prg_ram_read(addr: CpuAddr, cart: &Cartridge) -> Option<u8> {
     if (0x6000..=0x7FFF).contains(&addr.get()) {
         let ram = cart.prg_ram();
-        Some(ram[usize::from(addr.get() - 0x6000) % ram.len()])
+        let offset = usize::from(addr.get() - 0x6000);
+        Some(
+            ram[if offset < ram.len() {
+                offset
+            } else {
+                wrap_index(offset, ram.len())
+            }],
+        )
     } else {
         None
     }
@@ -96,7 +103,12 @@ pub(crate) fn prg_ram_write(addr: CpuAddr, value: u8, cart: &mut Cartridge) -> b
     if (0x6000..=0x7FFF).contains(&addr.get()) {
         let ram = cart.prg_ram_mut();
         let offset = usize::from(addr.get() - 0x6000);
-        ram[offset % ram.len()] = value;
+        let index = if offset < ram.len() {
+            offset
+        } else {
+            wrap_index(offset, ram.len())
+        };
+        ram[index] = value;
         true
     } else {
         false
@@ -108,7 +120,7 @@ pub(crate) fn chr_read(cart: &Cartridge, offset: usize) -> u8 {
     if chr.is_empty() {
         0
     } else {
-        chr[offset % chr.len()]
+        chr[wrap_index(offset, chr.len())]
     }
 }
 
@@ -118,8 +130,24 @@ pub(crate) fn chr_write(cart: &mut Cartridge, offset: usize, value: u8) {
     }
     let len = cart.chr().len();
     if len > 0 {
-        cart.chr_mut()[offset % len] = value;
+        cart.chr_mut()[wrap_index(offset, len)] = value;
     }
+}
+
+/// Wrap an index into a power-of-two length with a mask (avoiding division on
+/// the hot PPU path) and fall back to `%` for unusual NES 2.0 sizes.
+#[inline]
+pub(crate) fn wrap_index(index: usize, len: usize) -> usize {
+    if len.is_power_of_two() {
+        index & (len - 1)
+    } else {
+        index % len
+    }
+}
+
+#[inline]
+pub(crate) fn bank_index(bank: usize, banks: usize) -> usize {
+    wrap_index(bank, banks)
 }
 
 #[cfg(test)]

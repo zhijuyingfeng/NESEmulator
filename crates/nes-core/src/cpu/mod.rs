@@ -72,7 +72,7 @@ impl Cpu {
 
         for _ in 0..7 {
             bus.tick_cpu_cycle();
-            self.cycles += 1;
+            self.cycles = self.cycles.wrapping_add(1);
         }
         let lo = bus.cpu_read(CpuAddr::new(0xFFFC));
         let hi = bus.cpu_read(CpuAddr::new(0xFFFD));
@@ -80,6 +80,7 @@ impl Cpu {
     }
 
     /// Execute one instruction (or service a pending interrupt).
+    #[inline]
     pub fn step(&mut self, bus: &mut Bus) {
         if self.halted {
             return;
@@ -914,33 +915,37 @@ impl Cpu {
         bus.dmc_dma_write(value);
     }
 
+    #[inline]
     fn read_cycle(&mut self, bus: &mut Bus, addr: CpuAddr) -> u8 {
         if bus.take_nmi() {
             self.nmi_pending = true;
         }
         let value = bus.cpu_read(addr);
         bus.tick_cpu_cycle();
-        self.cycles += 1;
+        self.cycles = self.cycles.wrapping_add(1);
         value
     }
 
+    #[inline]
     fn write_cycle(&mut self, bus: &mut Bus, addr: CpuAddr, value: u8) {
         if bus.take_nmi() {
             self.nmi_pending = true;
         }
         bus.cpu_write(addr, value);
         bus.tick_cpu_cycle();
-        self.cycles += 1;
+        self.cycles = self.cycles.wrapping_add(1);
     }
 
+    #[inline]
     fn idle_cycle(&mut self, bus: &mut Bus) {
         if bus.take_nmi() {
             self.nmi_pending = true;
         }
         bus.tick_cpu_cycle();
-        self.cycles += 1;
+        self.cycles = self.cycles.wrapping_add(1);
     }
 
+    #[inline]
     fn fetch_byte(&mut self, bus: &mut Bus) -> u8 {
         let addr = self.pc;
         let value = self.read_cycle(bus, addr);

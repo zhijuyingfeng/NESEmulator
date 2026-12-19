@@ -25,7 +25,7 @@ CI 的 `mapper-rom-tests` job 使用下列通过项：
 | `mmc3_test/1-clocking.nes` | 4 | 120 | `$6000 = 0` |
 | `mmc3_test/2-details.nes` | 4 | 120 | `$6000 = 0` |
 | `mmc3_test/3-A12_clocking.nes` | 4 | 120 | `$6000 = 0` |
-| `mmc3_test/4-scanline_timing.nes` | 4 | 300 | `$6000 = 0` |
+| `mmc3_test/4-scanline_timing.nes` | 4 | 400 | `$6000 = 0`（帧边界修复后 300 次 `run_frame` 严格等于 300 帧，脚本由 300 调到 400） |
 
 运行方式：`scripts/fetch-mapper-test-roms.sh` 与 `scripts/run-mapper-test-roms.sh`；
 全部通过时输出 `All mapper test ROMs passed.`。运行脚本额外要求 `$6001/$6002` 为

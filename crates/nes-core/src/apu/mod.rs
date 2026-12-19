@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::region::Region;
 
+/// Maximum supported output sample rate (used to bound host/config input).
+pub const MAX_SAMPLE_RATE: u32 = 768_000;
+
 const LENGTH_TABLE: [u8; 32] = [
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22,
     192, 24, 72, 26, 16, 28, 32, 30,
@@ -65,6 +68,7 @@ impl Envelope {
         }
     }
 
+    #[inline]
     fn output(&self, constant: bool, volume: u8) -> u8 {
         if constant { volume } else { self.decay }
     }
@@ -131,6 +135,7 @@ impl Pulse {
         }
     }
 
+    #[inline]
     fn clock_timer(&mut self) {
         if self.timer > 0 {
             self.timer -= 1;
@@ -140,11 +145,13 @@ impl Pulse {
         }
     }
 
+    #[inline]
     fn clock_quarter(&mut self) {
         self.envelope
             .clock(self.control & 0x0F, self.control & 0x20 != 0);
     }
 
+    #[inline]
     fn clock_half(&mut self) {
         if self.control & 0x20 == 0 && self.length > 0 {
             self.length -= 1;
@@ -186,6 +193,7 @@ impl Pulse {
         target > 0x07FF
     }
 
+    #[inline]
     fn output(&self) -> u8 {
         if !self.enabled || self.length == 0 || self.sweep_muted() {
             return 0;
@@ -251,6 +259,7 @@ impl Triangle {
         }
     }
 
+    #[inline]
     fn clock_timer(&mut self) {
         if self.timer > 0 {
             self.timer -= 1;
@@ -263,6 +272,7 @@ impl Triangle {
         }
     }
 
+    #[inline]
     fn clock_quarter(&mut self) {
         if self.linear_reload {
             self.linear_counter = self.control & 0x7F;
@@ -274,12 +284,14 @@ impl Triangle {
         }
     }
 
+    #[inline]
     fn clock_half(&mut self) {
         if self.control & 0x80 == 0 && self.length > 0 {
             self.length -= 1;
         }
     }
 
+    #[inline]
     fn output(&self) -> u8 {
         self.output_level
     }
@@ -334,6 +346,7 @@ impl Noise {
         }
     }
 
+    #[inline]
     fn clock_timer(&mut self) {
         if self.timer > 0 {
             self.timer -= 1;
@@ -349,17 +362,20 @@ impl Noise {
         }
     }
 
+    #[inline]
     fn clock_quarter(&mut self) {
         self.envelope
             .clock(self.control & 0x0F, self.control & 0x20 != 0);
     }
 
+    #[inline]
     fn clock_half(&mut self) {
         if self.control & 0x20 == 0 && self.length > 0 {
             self.length -= 1;
         }
     }
 
+    #[inline]
     fn output(&self) -> u8 {
         if !self.enabled || self.length == 0 || self.lfsr & 1 != 0 {
             0
@@ -450,6 +466,7 @@ impl Dmc {
         self.enabled = enabled;
     }
 
+    #[inline]
     fn clock_timer(&mut self) {
         if self.timer > 0 {
             self.timer -= 1;
@@ -482,6 +499,7 @@ impl Dmc {
         }
     }
 
+    #[inline]
     fn request_dma(&mut self) {
         if self.enabled
             && self.bytes_remaining > 0
@@ -601,12 +619,18 @@ pub struct Apu {
     hp_prev_input: f32,
     hp_prev_output: f32,
     lp_output: f32,
+    #[serde(skip)]
+    hp_alpha: f32,
+    #[serde(skip)]
+    lp_beta: f32,
+    #[serde(skip)]
+    max_buffer_samples: usize,
 }
 
 impl Apu {
     /// Create an APU with the given CPU clock and output sample rate.
     pub fn new(cpu_clock_hz: u32, sample_rate: u32) -> Self {
-        Self {
+        let mut apu = Self {
             cpu_clock_hz: cpu_clock_hz.max(1),
             sample_rate: sample_rate.max(1),
             sample_accumulator: 0,
@@ -621,7 +645,12 @@ impl Apu {
             hp_prev_input: 0.0,
             hp_prev_output: 0.0,
             lp_output: 0.0,
-        }
+            hp_alpha: 0.0,
+            lp_beta: 0.0,
+            max_buffer_samples: 0,
+        };
+        apu.refresh_derived();
+        apu
     }
 
     /// Reconfigure the CPU clock / sample rate and reset the APU.
@@ -714,10 +743,28 @@ impl Apu {
         out.append(&mut self.buffer);
     }
 
+    /// Number of samples currently waiting in the audio buffer.
+    pub fn buffered_samples(&self) -> usize {
+        self.buffer.len()
+    }
+
+    /// Recompute values derived from `sample_rate` after deserialization.
+    pub(crate) fn refresh_derived(&mut self) {
+        let dt = 1.0 / self.sample_rate as f32;
+        let rc_hp = 1.0 / (2.0 * std::f32::consts::PI * 90.0);
+        self.hp_alpha = rc_hp / (rc_hp + dt);
+        let rc_lp = 1.0 / (2.0 * std::f32::consts::PI * 14000.0);
+        self.lp_beta = dt / (rc_lp + dt);
+        // Cap buffered audio at two seconds so a host that stops draining
+        // cannot grow memory without bound; oldest samples are discarded.
+        self.max_buffer_samples = (self.sample_rate as usize).saturating_mul(2).max(1);
+    }
+
     pub(crate) fn is_valid_state(&self) -> bool {
         self.cpu_clock_hz > 0
             && self.sample_rate > 0
             && self.sample_accumulator < u64::from(self.cpu_clock_hz)
+            && self.frame_counter.cycles < 37_282
             && self.pulse1.duty_step <= 7
             && self.pulse2.duty_step <= 7
             && self.triangle.step <= 31
@@ -729,6 +776,7 @@ impl Apu {
     }
 
     /// Advance the APU by one CPU cycle.
+    #[inline]
     pub(crate) fn tick_cpu_cycle(&mut self) {
         self.half_cycle_parity = !self.half_cycle_parity;
         if self.half_cycle_parity {
@@ -760,6 +808,7 @@ impl Apu {
         self.dmc.irq_flag = false;
     }
 
+    #[inline]
     fn apply_frame_events(&mut self, quarter: bool, half: bool) {
         if quarter {
             self.pulse1.clock_quarter();
@@ -775,6 +824,7 @@ impl Apu {
         }
     }
 
+    #[inline]
     fn emit_sample(&mut self) {
         let pulse_sum = u16::from(self.pulse1.output()) + u16::from(self.pulse2.output());
         let pulse_out = if pulse_sum == 0 {
@@ -794,17 +844,17 @@ impl Apu {
         };
         let mixed = (pulse_out + tnd_out) as f32;
 
-        // Simple analog-style high-pass (~90 Hz) and low-pass (~14 kHz) filters.
-        let dt = 1.0 / self.sample_rate as f32;
-        let rc_hp = 1.0 / (2.0 * std::f32::consts::PI * 90.0);
-        let hp_alpha = rc_hp / (rc_hp + dt);
-        let rc_lp = 1.0 / (2.0 * std::f32::consts::PI * 14000.0);
-        let lp_beta = dt / (rc_lp + dt);
-
-        let high_passed = mixed - self.hp_prev_input + hp_alpha * self.hp_prev_output;
+        // Simple analog-style high-pass (~90 Hz) and low-pass (~14 kHz)
+        // filters; coefficients are precomputed in `refresh_derived`.
+        let high_passed = mixed - self.hp_prev_input + self.hp_alpha * self.hp_prev_output;
         self.hp_prev_input = mixed;
         self.hp_prev_output = high_passed;
-        self.lp_output += lp_beta * (high_passed - self.lp_output);
+        self.lp_output += self.lp_beta * (high_passed - self.lp_output);
+        if self.buffer.len() >= self.max_buffer_samples {
+            let keep = self.max_buffer_samples / 2;
+            let drop = self.buffer.len() - keep;
+            self.buffer.drain(..drop);
+        }
         self.buffer.push(self.lp_output);
     }
 }

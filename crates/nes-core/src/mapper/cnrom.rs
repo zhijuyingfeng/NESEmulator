@@ -1,6 +1,6 @@
 //! CNROM (iNES mapper 3): fixed PRG and switchable 8 KiB CHR banks.
 
-use super::{Mapper, chr_read, chr_write, prg_ram_read, prg_ram_write};
+use super::{Mapper, bank_index, chr_read, chr_write, prg_ram_read, prg_ram_write, wrap_index};
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::error::StateError;
@@ -28,7 +28,7 @@ impl Mapper for CnRom {
             return None;
         }
         let prg = cart.prg_rom();
-        Some(prg[usize::from(addr.get() - 0x8000) % prg.len()])
+        Some(prg[wrap_index(usize::from(addr.get() - 0x8000), prg.len())])
     }
 
     fn cpu_write(&mut self, addr: CpuAddr, value: u8, cart: &mut Cartridge) {
@@ -43,7 +43,7 @@ impl Mapper for CnRom {
     fn ppu_read(&mut self, addr: PpuAddr, cart: &mut Cartridge) -> u8 {
         let chr = cart.chr();
         let banks = (chr.len() / 0x2000).max(1);
-        let bank = usize::from(self.bank) % banks;
+        let bank = bank_index(usize::from(self.bank), banks);
         chr_read(cart, bank * 0x2000 + usize::from(addr.get() & 0x1FFF))
     }
 
@@ -54,7 +54,7 @@ impl Mapper for CnRom {
         let chr = cart.chr();
         let banks = (chr.len() / 0x2000).max(1);
         let bank = if banks > 1 {
-            usize::from(self.bank) % banks
+            bank_index(usize::from(self.bank), banks)
         } else {
             0
         };

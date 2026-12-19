@@ -123,6 +123,7 @@ impl Bus {
     }
 
     /// Perform a CPU read and update the open-bus latch.
+    #[inline]
     pub fn cpu_read(&mut self, addr: CpuAddr) -> u8 {
         #[cfg(test)]
         self.read_log.push(addr);
@@ -145,6 +146,7 @@ impl Bus {
     }
 
     /// Perform a CPU write and update the open-bus latch.
+    #[inline]
     pub fn cpu_write(&mut self, addr: CpuAddr, value: u8) {
         #[cfg(test)]
         self.write_log.push((addr, value));
@@ -200,6 +202,7 @@ impl Bus {
     }
 
     /// Advance PPU/APU timing by one CPU cycle.
+    #[inline]
     pub(crate) fn tick_cpu_cycle(&mut self) {
         let Bus {
             ppu,
@@ -245,16 +248,19 @@ impl Bus {
     }
 
     /// Consume a pending PPU NMI request.
+    #[inline]
     pub(crate) fn take_nmi(&mut self) -> bool {
         self.ppu.take_nmi()
     }
 
     /// Combined level-sensitive IRQ line from APU and mapper IRQ sources.
+    #[inline]
     pub(crate) fn irq_line(&self) -> bool {
         self.apu.irq_line() || self.mapper.irq_line_at(self.ppu.cycle())
     }
 
     /// Consume a pending DMC DMA request address.
+    #[inline]
     pub(crate) fn take_dmc_dma(&mut self) -> Option<u16> {
         self.apu.take_dma_request()
     }
@@ -265,6 +271,7 @@ impl Bus {
     }
 
     /// Consume a pending OAM DMA request.
+    #[inline]
     pub(crate) fn take_oam_dma(&mut self) -> Option<u8> {
         self.oam_dma.take()
     }
@@ -346,6 +353,11 @@ impl Bus {
         self.apu.drain_audio(out);
     }
 
+    /// Number of audio samples currently buffered in the APU.
+    pub fn buffered_audio_samples(&self) -> usize {
+        self.apu.buffered_samples()
+    }
+
     pub(crate) fn save_state(&self) -> BusState {
         BusState {
             ram: self.ram.to_vec(),
@@ -396,6 +408,7 @@ impl Bus {
         self.open_bus = state.open_bus;
         self.ppu = state.ppu;
         self.apu = state.apu;
+        self.apu.refresh_derived();
         self.oam_dma = state.oam_dma;
         self.cartridge.prg_ram_mut().copy_from_slice(&state.prg_ram);
         self.cartridge.chr_mut().copy_from_slice(&state.chr_mem);
@@ -403,6 +416,15 @@ impl Bus {
         self.ppu_rate_den = state.ppu_rate_den;
         self.ppu_dot_accumulator = state.ppu_dot_accumulator;
         self.mapper = mapper;
+        {
+            let Bus {
+                ppu,
+                mapper,
+                cartridge,
+                ..
+            } = self;
+            ppu.refresh_line_cache(mapper.as_mut(), cartridge);
+        }
         Ok(())
     }
 }

@@ -8,7 +8,7 @@
 
 ## 自动化门禁
 
-- `cargo test --workspace`：121 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
+- `cargo test --workspace`：126 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - `nes-headless --nestest`：`nestest: 8991 instructions matched`。
 - 外部 ROM CI 子集：
@@ -23,6 +23,34 @@
 - 区域测试：NTSC/PAL/Dendy 时钟常量、PPU/CPU dot 比例、scanline 数和 odd-frame
   skip 数据；PAL 分数 dot 调度与更长帧通过单元测试。
 - 确定性测试：相同输入的两个 emulator 在帧哈希、音频和 CPU cycle 上完全一致。
+- 性能/健壮性回归：PPU 逐行缓存与逐像素背景输出一致、VBlank 被抑制时帧边界仍
+  完成、`Emulator: Send`、音频缓冲上限、`sample_rate` 归一化/上界、步进越过
+  VBlank 后 `run_frame` 仍运行完整一帧。
+
+## 性能基线（C5 后优化）
+
+- 主机：Raspberry Pi 4 (Cortex-A72, 1.5 GHz)，release + `lto="thin"` +
+  `codegen-units=1`，3000 帧平均，音频每帧 drain。
+- 优化前/后（ms/帧）：
+
+  | 场景 | 优化前 | 优化后 | 变化 |
+  |---|---:|---:|---:|
+  | nestest（渲染开启） | 7.97 | 6.91 | -13% |
+  | 空转 ROM，渲染开启 | 8.02 | 6.90 | -14% |
+  | 空转 ROM，渲染关闭 | 4.58 | 4.39 | -4% |
+  | KIL（仅 PPU+APU tick），渲染开启 | 6.90 | 5.89 | -15% |
+
+  nestest 约 145 fps（实时 60 fps 的 2.4 倍余量）。渲染部分（开启-关闭）成本从
+  约 3.4 ms/帧降到约 2.5 ms/帧（-27%）。
+- 优化手段：调色板 RGBA 查表；背景按行缓存（每 8 像素取一次 tile/pattern）；
+  精灵按行展开为 256 项 line buffer；mapper bank/CHR 索引在 2 的幂长度上用掩码
+  代替取模；渲染期间 A12 只在 fetch 相位边界求值；热路径 `#[inline]`；release
+  启用 thin LTO 与 `codegen-units=1`；`--hash` 未指定时不再逐帧计算 FNV。
+- 剩余热点（按 3000 帧测量）：PPU+APU tick 约 3.6 ms/帧、CPU 约 0.8 ms/帧、
+  渲染约 2.5 ms/帧。进一步优化需要更大的结构改动（如 mapper 由 trait object
+  改为枚举以消除虚调用、PPU 逐 dot 状态机化）。
+- 已知代价：`run_frame` 的帧边界不再受 `$2002` VBL 抑制影响，因此 `mmc3_test`
+  的 4-scanline 脚本从 300 帧调整为 400 帧（300 次调用现在严格等于 300 帧）。
 
 ## 外部 ROM 结果
 

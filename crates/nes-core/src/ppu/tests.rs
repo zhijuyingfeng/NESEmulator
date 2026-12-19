@@ -60,6 +60,45 @@ fn vblank_sets_nmi_and_is_cleared_by_status_read() {
 }
 
 #[test]
+fn status_read_on_vblank_dot_still_completes_the_frame() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    ppu.scanline = 241;
+    ppu.dot = 1;
+    ppu.cpu_read(2, mapper.as_mut(), &mut cart); // arms the VBL suppression race
+    assert!(ppu.suppress_vblank);
+
+    ppu.tick(mapper.as_mut(), &mut cart);
+    assert!(
+        ppu.frame_complete(),
+        "frame boundary must not be suppressed"
+    );
+    assert_eq!(ppu.status & 0x80, 0, "VBL flag itself is suppressed");
+    assert!(!ppu.suppress_vblank);
+}
+
+#[test]
+fn background_line_cache_matches_per_pixel_background() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    setup_two_tile_scene(&mut ppu, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(5, 0x04, mapper.as_mut(), &mut cart); // fine X = 4
+    ppu.cpu_write(1, 0x0A, mapper.as_mut(), &mut cart); // background enabled
+
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341); // reaches (1, 0)
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 1); // begin_line for line 1
+    assert!(ppu.bg_line_valid);
+    for x in 0..=255u8 {
+        let (pixel, palette) = ppu.background_pixel(x, mapper.as_mut(), &mut cart);
+        let cached = ppu.bg_line[usize::from(x)];
+        assert_eq!(cached & 0x03, pixel, "pixel at x={x}");
+        if pixel != 0 {
+            assert_eq!(cached >> 2, palette, "palette at x={x}");
+        }
+    }
+}
+
+#[test]
 fn palette_writes_mirror_at_3f10() {
     let (mut ppu, mut mapper, mut cart) = test_ppu();
     write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F10, &[0x15]);

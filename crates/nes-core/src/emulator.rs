@@ -40,9 +40,10 @@ pub struct Emulator {
 impl Emulator {
     /// Parse the iNES/NES 2.0 image, build the mapper, and return an emulator.
     pub fn new(rom: &[u8], mut config: EmulatorConfig) -> Result<Self, RomError> {
-        // A zero sample rate is normalized to the smallest meaningful rate so
-        // the saved configuration always matches the APU's configured rate.
-        config.sample_rate = config.sample_rate.max(1);
+        // Normalize the sample rate so the saved configuration always matches
+        // the APU's configured rate and an untrusted state cannot request an
+        // absurd number of samples per second.
+        config.sample_rate = config.sample_rate.clamp(1, crate::apu::MAX_SAMPLE_RATE);
         let cartridge = Cartridge::parse(rom)?;
         let mut bus = Bus::new(cartridge)?;
         bus.configure_audio(config.region, config.sample_rate);
@@ -67,6 +68,9 @@ impl Emulator {
     /// visible part of the frame is complete). Audio is accumulated in the
     /// APU and can be drained with [`Emulator::drain_audio`].
     pub fn run_frame(&mut self) -> &Frame {
+        // A debugger may have stepped past VBlank, leaving the flag set from
+        // the previous frame; always run until the next completed frame.
+        self.bus.clear_frame_complete();
         while !self.bus.frame_complete() {
             if self.cpu.is_halted() {
                 // KIL/JAM locks the CPU; keep the PPU running so frames still end.
@@ -87,6 +91,11 @@ impl Emulator {
     /// Append all audio samples generated since the previous call.
     pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
         self.bus.drain_audio(out);
+    }
+
+    /// Number of audio samples currently buffered (bounded to two seconds).
+    pub fn buffered_audio_samples(&self) -> usize {
+        self.bus.buffered_audio_samples()
     }
 
     /// Set the pressed buttons for controller `port` (0 or 1).
@@ -110,6 +119,9 @@ impl Emulator {
     /// applying the snapshot.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         let state = crate::state::decode(bytes, self.config)?;
+        if !(1..=crate::apu::MAX_SAMPLE_RATE).contains(&state.config.sample_rate) {
+            return Err(StateError::Corrupt);
+        }
         self.bus
             .load_state(state.bus, state.config.region, state.config.sample_rate)?;
         self.cpu = state.cpu;
@@ -443,6 +455,33 @@ mod tests {
         .unwrap();
         dendy.run_frame();
         assert_eq!(dendy.bus().ppu_position().0, 291);
+    }
+
+    #[test]
+    fn emulator_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Emulator>();
+        assert_send::<Cpu>();
+        assert_send::<Bus>();
+    }
+
+    #[test]
+    fn run_frame_after_stepping_past_vblank_runs_a_full_frame() {
+        let mut emulator = Emulator::new(&nrom_rom(0), EmulatorConfig::default()).unwrap();
+        emulator.run_frame();
+        let mut guard = 0;
+        while !emulator.bus().frame_complete() {
+            emulator.step_instruction();
+            guard += 1;
+            assert!(guard < 1_000_000, "never crossed VBlank");
+        }
+        let before = emulator.cpu().cycles();
+        emulator.run_frame();
+        let ran = emulator.cpu().cycles() - before;
+        assert!(
+            ran > 20_000,
+            "run_frame returned immediately after a debugger step past VBlank: {ran} cycles"
+        );
     }
 
     #[test]

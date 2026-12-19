@@ -39,7 +39,7 @@ run_one ppu_read_buffer.nes 2000 || failed=1
 run_one mmc3_1-clocking.nes 120 || failed=1
 run_one mmc3_2-details.nes 120 || failed=1
 run_one mmc3_3-A12_clocking.nes 120 || failed=1
-run_one mmc3_4-scanline_timing.nes 300 || failed=1
+run_one mmc3_4-scanline_timing.nes 400 || failed=1
 
 if ((failed)); then
     exit 1

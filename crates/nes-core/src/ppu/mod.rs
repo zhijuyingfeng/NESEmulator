@@ -30,6 +30,23 @@ struct SpriteSlot {
     sprite_zero: bool,
 }
 
+/// One pixel of a precomputed sprite line.
+#[derive(Copy, Clone, Debug, Default)]
+struct SpritePixel {
+    pixel: u8,
+    palette: u8,
+    priority: bool,
+    zero: bool,
+}
+
+fn default_bg_line() -> [u8; 256] {
+    [0; 256]
+}
+
+fn default_sprite_line() -> [SpritePixel; 256] {
+    [SpritePixel::default(); 256]
+}
+
 /// Ricoh 2C02 PPU state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ppu {
@@ -64,6 +81,16 @@ pub struct Ppu {
     scanlines_per_frame: u16,
     odd_frame_skip: bool,
     vblank_scanline: u16,
+    /// Per-line background output (`palette * 4 + pixel`, 0 = transparent).
+    /// Derived from the line-start scroll snapshot; rebuilt after load.
+    #[serde(skip, default = "default_bg_line")]
+    bg_line: [u8; 256],
+    #[serde(skip, default = "default_sprite_line")]
+    sprite_line: [SpritePixel; 256],
+    #[serde(skip)]
+    bg_line_valid: bool,
+    #[serde(skip)]
+    sprite_line_valid: bool,
 }
 
 impl Ppu {
@@ -101,6 +128,10 @@ impl Ppu {
             scanlines_per_frame: 262,
             odd_frame_skip: true,
             vblank_scanline: 241,
+            bg_line: [0; 256],
+            sprite_line: [SpritePixel::default(); 256],
+            bg_line_valid: false,
+            sprite_line_valid: false,
         }
     }
 
@@ -150,15 +181,19 @@ impl Ppu {
     }
 
     /// Advance one PPU dot.
+    #[inline]
     pub(crate) fn tick(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
         let rendering_enabled = self.mask & 0x18 != 0;
 
         if self.scanline == self.vblank_scanline && self.dot == 1 {
+            // The frame boundary is independent of the $2002 VBL suppression
+            // race: a read on this exact dot suppresses status/NMI but the
+            // visible frame is still complete.
+            self.frame_complete = true;
             if self.suppress_vblank {
                 self.suppress_vblank = false;
             } else {
                 self.status |= 0x80;
-                self.frame_complete = true;
                 self.update_nmi();
             }
         }
@@ -201,7 +236,20 @@ impl Ppu {
             self.sprite_a12 = self.sprite_tables_for_line(next_line as i16);
         }
 
-        let a12 = self.a12_level();
+        // A12 only changes at the start of a fetch phase: dots where
+        // `(dot - 1) % 8` is 0 or 4 (background fetches, sprite fetches and
+        // the end of the fetch window at dot 337). While rendering is off, v
+        // can change on any dot via $2006/$2007, so evaluate every dot.
+        let a12 = if rendering_enabled {
+            let phase = self.dot.wrapping_sub(1) & 7;
+            if phase == 0 || phase == 4 {
+                self.a12_level()
+            } else {
+                self.a12
+            }
+        } else {
+            self.a12_level()
+        };
         if a12 != self.a12 {
             self.a12 = a12;
             mapper.on_ppu_a12(a12, self.cycle);
@@ -210,6 +258,7 @@ impl Ppu {
         self.advance_dot(rendering_enabled);
     }
 
+    #[inline]
     fn a12_level(&self) -> bool {
         let rendering_enabled = self.mask & 0x18 != 0;
         if !rendering_enabled
@@ -266,6 +315,7 @@ impl Ppu {
         tables
     }
 
+    #[inline]
     fn advance_dot(&mut self, rendering_enabled: bool) {
         // On odd frames the pre-render scanline is one dot shorter when
         // rendering is enabled (dot 340 is skipped).

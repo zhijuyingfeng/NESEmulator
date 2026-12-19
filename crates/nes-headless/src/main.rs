@@ -120,7 +120,9 @@ fn run() -> Result<(), String> {
     let mut discarded_audio = Vec::new();
     for index in 0..args.frames {
         let frame = emulator.run_frame();
-        last_hash = Some(frame_hash(frame));
+        if args.hash {
+            last_hash = Some(frame_hash(frame));
+        }
         if let Some(out_dir) = &args.out {
             let path = out_dir.join(format!("frame_{index:06}.ppm"));
             write_ppm(&path, frame)

@@ -317,6 +317,24 @@ fn audio_generation_is_deterministic() {
 }
 
 #[test]
+fn audio_buffer_is_bounded_when_the_host_does_not_drain() {
+    let mut apu = Apu::new(10_000, 1_000); // 2-second cap = 2000 samples
+    apu.write_register(0x4015, 0x01);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+    for _ in 0..40_000 {
+        apu.tick_cpu_cycle(); // 4 seconds -> 4000 samples generated
+    }
+    let buffered = apu.buffered_samples();
+    assert!(buffered > 0);
+    assert!(
+        buffered <= 2000,
+        "audio buffer exceeded its cap: {buffered}"
+    );
+}
+
+#[test]
 fn pulse_trigger_resets_duty_phase_and_dmc_uses_delta_counter() {
     let mut apu = test_apu();
     apu.write_register(0x4015, 0x01);

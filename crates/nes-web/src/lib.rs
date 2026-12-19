@@ -88,9 +88,9 @@ impl WebEmulator {
         self.frame_len
     }
 
-    /// Set controller port 0 buttons (NES button bitmask).
-    pub fn set_buttons(&mut self, bits: u8) {
-        self.emulator.set_buttons(0, Buttons::from_bits(bits));
+    /// Set the buttons for controller port 0 or 1 (NES button bitmask).
+    pub fn set_buttons(&mut self, port: u8, bits: u8) {
+        self.emulator.set_buttons(port, Buttons::from_bits(bits));
     }
 
     /// Drain all audio samples produced since the last call (mono f32).
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(emulator.frame_len(), 256 * 240 * 4);
 
         emulator.run_frame();
-        emulator.set_buttons(0x01);
+        emulator.set_buttons(0, 0x01);
         let state = emulator.save_state();
         assert!(!state.is_empty());
 

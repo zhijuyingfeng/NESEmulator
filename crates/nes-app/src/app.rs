@@ -12,7 +12,7 @@ use egui_sdl3::egui::{self, ColorImage, Context, Key, TextureHandle, TextureOpti
 use nes_core::{Buttons, Emulator, EmulatorConfig, Frame};
 
 use crate::audio::AudioOutput;
-use crate::input::{GamepadSlot, apply_input};
+use crate::input::{Gamepads, apply_input};
 use crate::settings::{
     AppSettings, DataDirs, GameKey, GamepadBinding, GamepadButtonName, KeyMap, PadButton,
     RegionSetting, atomic_write,
@@ -78,7 +78,7 @@ pub struct NesApp {
     audio_error: Option<String>,
     audio_scratch: Vec<f32>,
     state_scratch: Vec<u8>,
-    gamepad: GamepadSlot,
+    gamepads: Gamepads,
     gamepad_error: Option<String>,
     gamepad_subsystem: Option<sdl3::GamepadSubsystem>,
     joystick_subsystem: Option<sdl3::JoystickSubsystem>,
@@ -129,7 +129,7 @@ impl NesApp {
             audio_error: None,
             audio_scratch: Vec::new(),
             state_scratch: Vec::new(),
-            gamepad: GamepadSlot::new(),
+            gamepads: Gamepads::new(),
             gamepad_error: None,
             gamepad_subsystem: None,
             joystick_subsystem: None,
@@ -292,7 +292,7 @@ impl NesApp {
     }
 
     fn refresh_gamepad(&mut self) {
-        self.gamepad.refresh(
+        self.gamepads.refresh(
             self.gamepad_subsystem.as_ref(),
             self.joystick_subsystem.as_ref(),
         );
@@ -430,8 +430,9 @@ impl NesApp {
             let emulator = self.emulator.as_mut().expect("checked above");
             if capture {
                 emulator.set_buttons(0, Buttons::empty());
+                emulator.set_buttons(1, Buttons::empty());
             } else {
-                apply_input(emulator, ctx, &self.settings.keys, &self.gamepad);
+                apply_input(emulator, ctx, &self.settings.keys, &self.gamepads);
             }
             let frame = emulator.run_frame();
             image =
@@ -671,7 +672,7 @@ impl NesApp {
                 if !armed {
                     return;
                 }
-                if let Some(gamepad) = &self.gamepad.gamepad
+                if let Some(gamepad) = self.gamepads.first_gamepad()
                     && let Some(found) = GamepadButtonName::ALL
                         .iter()
                         .find(|&&candidate| gamepad.button(candidate.sdl()))
@@ -878,10 +879,13 @@ impl NesApp {
         }
         if let Some(error) = &self.gamepad_error {
             ui.label(format!("Gamepad: {error}"));
-        } else if let Some(name) = self.gamepad.name() {
-            ui.label(format!("Gamepad: {name}"));
         } else {
-            ui.label("Gamepad: none");
+            for (port, slot) in self.gamepads.slots().iter().enumerate() {
+                match slot.name() {
+                    Some(name) => ui.label(format!("Player {}: {name}", port + 1)),
+                    None => ui.label(format!("Player {}: none", port + 1)),
+                };
+            }
         }
     }
 
@@ -962,25 +966,43 @@ impl NesApp {
             });
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label("Gamepad");
+            ui.label("Gamepads");
             if ui.button("Refresh").clicked() {
                 self.refresh_gamepad();
             }
         });
         if let Some(error) = &self.gamepad_error {
             ui.label(format!("Gamepad subsystem: {error}"));
-        } else if let Some(name) = self.gamepad.name() {
-            ui.label(format!("Device: {name}"));
-            if self.gamepad.is_raw_joystick() {
-                ui.label("(raw joystick fallback: A/B/Select/Start, D-pad, left stick)");
-            } else {
-                ui.label("Left stick also moves the D-pad.");
-            }
         } else {
-            ui.label("No gamepad connected (hot-plug is detected automatically)");
-            ui.label("macOS: if a controller is connected but not listed, allow the app under");
-            ui.label("System Settings -> Privacy & Security -> Input Monitoring.");
+            let mut any = false;
+            for (port, slot) in self.gamepads.slots().iter().enumerate() {
+                match slot.name() {
+                    Some(name) => {
+                        any = true;
+                        if slot.is_raw_joystick() {
+                            ui.label(format!(
+                                "Player {}: {name} (raw joystick fallback: A/B/Select/Start, D-pad, left stick)",
+                                port + 1
+                            ));
+                        } else {
+                            ui.label(format!(
+                                "Player {}: {name} (left stick also moves the D-pad)",
+                                port + 1
+                            ));
+                        }
+                    }
+                    None => {
+                        ui.label(format!("Player {}: none", port + 1));
+                    }
+                }
+            }
+            if !any {
+                ui.label("No gamepad connected (hot-plug is detected automatically)");
+                ui.label("macOS: if a controller is connected but not listed, allow the app under");
+                ui.label("System Settings -> Privacy & Security -> Input Monitoring.");
+            }
         }
+        ui.label("Gamepad buttons (both controllers use this mapping)");
         egui::Grid::new("gamepad-bindings")
             .num_columns(2)
             .show(ui, |ui| {

@@ -339,7 +339,7 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   `ImageData`（`putImageData`）；`drain_audio()` 的 f32 采样经 `AudioWorklet` 播放；
   存档按 ROM FNV-1a 哈希 + 槽号存 IndexedDB；设置存 `localStorage`。
 - 输入：键盘（方向键/WASD、Z/X、Enter、Tab/RightShift）、Gamepad API 标准映射 +
-  左摇杆、触屏虚拟按键；`window.__nes` 为测试钩子。
+  左摇杆（前两个手柄分别驱动端口 0/1）、触屏虚拟按键；`window.__nes` 为测试钩子。
 - 构建/测试：`scripts/build-web.sh`（wasm + wasm-bindgen + 可选 wasm-opt）、
   `scripts/serve-web.sh`；`web/test/smoke.mjs`（Playwright，Chromium/Firefox/
   WebKit）；CI 的 `web` job 构建并冒烟，`pages` job 在 main 上部署到 GitHub Pages。

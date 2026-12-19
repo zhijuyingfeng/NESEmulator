@@ -9,7 +9,7 @@
 use egui_sdl3::egui;
 use nes_core::Buttons;
 use sdl3::gamepad::{Axis, Gamepad};
-use sdl3::joystick::{HatState, Joystick};
+use sdl3::joystick::{HatState, Joystick, JoystickId};
 
 use crate::settings::{KeyMap, PadButton};
 
@@ -165,7 +165,10 @@ impl InputSource for NoInput {
     }
 }
 
-/// Holds the opened SDL gamepad (or raw joystick fallback).
+/// Number of NES controller ports / players.
+pub const PLAYER_COUNT: usize = 2;
+
+/// Holds one opened SDL gamepad (or raw joystick fallback).
 pub struct GamepadSlot {
     pub gamepad: Option<Gamepad>,
     pub joystick: Option<Joystick>,
@@ -183,40 +186,55 @@ impl GamepadSlot {
         }
     }
 
-    /// Scan SDL's device lists and open the first available controller.
-    ///
-    /// Prefers devices SDL recognises as gamepads; falls back to a raw
-    /// joystick so unrecognised controllers still work.
-    pub fn refresh(
-        &mut self,
-        gamepads: Option<&sdl3::GamepadSubsystem>,
-        joysticks: Option<&sdl3::JoystickSubsystem>,
-    ) {
+    fn device_id(&self) -> Option<JoystickId> {
+        self.gamepad
+            .as_ref()
+            .and_then(|gamepad| gamepad.id().ok())
+            .or_else(|| self.joystick.as_ref().map(|joystick| joystick.id()))
+    }
+
+    fn prune(&mut self) {
         if self
             .gamepad
             .as_ref()
-            .is_some_and(|gamepad| gamepad.connected())
+            .is_some_and(|gamepad| !gamepad.connected())
         {
-            return;
+            self.gamepad = None;
         }
         if self
             .joystick
             .as_ref()
-            .is_some_and(|joystick| joystick.connected())
+            .is_some_and(|joystick| !joystick.connected())
         {
-            return;
+            self.joystick = None;
         }
-        self.gamepad = None;
-        self.joystick = None;
-        self.name = None;
+        if self.gamepad.is_none() && self.joystick.is_none() {
+            self.name = None;
+            self.layout = JoystickLayout::PlayStation;
+        }
+    }
+
+    /// Open the first controller not already assigned to another player.
+    ///
+    /// Prefers devices SDL recognises as gamepads; falls back to a raw
+    /// joystick so unrecognised controllers still work.
+    fn try_open(
+        &mut self,
+        gamepads: Option<&sdl3::GamepadSubsystem>,
+        joysticks: Option<&sdl3::JoystickSubsystem>,
+        used: &[JoystickId],
+    ) -> bool {
         if let Some(subsystem) = gamepads
             && let Ok(ids) = subsystem.gamepads()
         {
             for id in ids {
+                if used.contains(&id) {
+                    continue;
+                }
                 if let Ok(gamepad) = subsystem.open(id) {
                     self.name = gamepad.name();
                     self.gamepad = Some(gamepad);
-                    return;
+                    return true;
                 }
             }
         }
@@ -224,15 +242,19 @@ impl GamepadSlot {
             && let Ok(ids) = subsystem.joysticks()
         {
             for id in ids {
+                if used.contains(&id) {
+                    continue;
+                }
                 if let Ok(joystick) = subsystem.open(id) {
                     let name = joystick.name();
                     self.layout = JoystickLayout::from_name(&name);
                     self.name = Some(name);
                     self.joystick = Some(joystick);
-                    return;
+                    return true;
                 }
             }
         }
+        false
     }
 
     pub fn name(&self) -> Option<String> {
@@ -242,33 +264,95 @@ impl GamepadSlot {
     pub fn is_raw_joystick(&self) -> bool {
         self.gamepad.is_none() && self.joystick.is_some()
     }
+
+    pub fn buttons(&self, map: &KeyMap) -> Buttons {
+        if let Some(gamepad) = &self.gamepad {
+            buttons_from_sources(&NoInput, &SdlGamepad { gamepad, map })
+        } else if let Some(joystick) = &self.joystick {
+            buttons_from_sources(
+                &NoInput,
+                &SdlJoystick {
+                    joystick,
+                    layout: self.layout,
+                },
+            )
+        } else {
+            Buttons::empty()
+        }
+    }
+}
+
+/// Up to two controllers, assigned to NES controller ports 0 and 1.
+///
+/// Assignments are stable while a device stays connected: player 1 keeps an
+/// already-opened controller even if player 2 joins later, and vice versa.
+pub struct Gamepads {
+    slots: [GamepadSlot; PLAYER_COUNT],
+}
+
+impl Gamepads {
+    pub fn new() -> Self {
+        Self {
+            slots: [GamepadSlot::new(), GamepadSlot::new()],
+        }
+    }
+
+    /// Drop disconnected devices and fill free player slots from SDL's device
+    /// lists, skipping devices already assigned to another player.
+    pub fn refresh(
+        &mut self,
+        gamepads: Option<&sdl3::GamepadSubsystem>,
+        joysticks: Option<&sdl3::JoystickSubsystem>,
+    ) {
+        for slot in &mut self.slots {
+            slot.prune();
+        }
+        for index in 0..PLAYER_COUNT {
+            if self.slots[index].device_id().is_some() {
+                continue;
+            }
+            let used: Vec<JoystickId> = self
+                .slots
+                .iter()
+                .filter_map(|slot| slot.device_id())
+                .collect();
+            self.slots[index].try_open(gamepads, joysticks, &used);
+        }
+    }
+
+    pub fn slots(&self) -> &[GamepadSlot; PLAYER_COUNT] {
+        &self.slots
+    }
+
+    /// The first connected gamepad, used as the button-capture source.
+    pub fn first_gamepad(&self) -> Option<&Gamepad> {
+        self.slots.iter().find_map(|slot| slot.gamepad.as_ref())
+    }
+
+    pub fn buttons(&self, port: usize, map: &KeyMap) -> Buttons {
+        self.slots[port].buttons(map)
+    }
 }
 
 /// Apply the current keyboard and gamepad state to the emulator.
+///
+/// Keyboard drives controller port 0 and is merged with player 1's gamepad;
+/// the second controller drives port 1.
 pub fn apply_input(
     emulator: &mut nes_core::Emulator,
     ctx: &egui::Context,
     map: &KeyMap,
-    gamepad: &GamepadSlot,
+    gamepads: &Gamepads,
 ) {
-    let mut buttons = Buttons::empty();
+    let mut port0 = Buttons::empty();
     if !ctx.egui_wants_keyboard_input() {
         ctx.input(|input| {
             let keyboard = EguiKeyboard { input, map };
-            buttons = buttons.union(buttons_from_sources(&keyboard, &NoInput));
+            port0 = port0.union(buttons_from_sources(&keyboard, &NoInput));
         });
     }
-    if let Some(pad) = &gamepad.gamepad {
-        let source = SdlGamepad { gamepad: pad, map };
-        buttons = buttons.union(buttons_from_sources(&NoInput, &source));
-    } else if let Some(joystick) = &gamepad.joystick {
-        let source = SdlJoystick {
-            joystick,
-            layout: gamepad.layout,
-        };
-        buttons = buttons.union(buttons_from_sources(&NoInput, &source));
-    }
-    emulator.set_buttons(0, buttons);
+    emulator.set_buttons(0, port0.union(gamepads.buttons(0, map)));
+    emulator.set_buttons(1, gamepads.buttons(1, map));
 }
 
 #[cfg(test)]
@@ -310,6 +394,19 @@ mod tests {
             stick_buttons(20_000, -20_000).bits(),
             (Buttons::RIGHT | Buttons::UP).bits()
         );
+    }
+
+    #[test]
+    fn two_player_slots_start_empty() {
+        let gamepads = Gamepads::new();
+        assert_eq!(gamepads.slots().len(), PLAYER_COUNT);
+        assert!(gamepads.first_gamepad().is_none());
+        let map = KeyMap::default();
+        assert!(gamepads.buttons(0, &map).is_empty());
+        assert!(gamepads.buttons(1, &map).is_empty());
+        assert!(!gamepads.slots()[0].is_raw_joystick());
+        assert!(gamepads.slots()[0].name().is_none());
+        assert!(gamepads.slots()[1].name().is_none());
     }
 
     #[test]

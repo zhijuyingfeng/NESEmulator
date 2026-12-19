@@ -86,7 +86,8 @@ const state = {
   settings: { volume: 0.6, region: 'ntsc', touch: null },
   pressedKeys: new Set(),
   touchBits: 0,
-  gamepadBits: 0,
+  // Per NES controller port: [player 1, player 2].
+  gamepadBits: [0, 0],
   emulatedFrames: 0,
   uiFrames: 0,
   lastFrameMs: 0,
@@ -421,41 +422,59 @@ function keyboardBits() {
   return bits;
 }
 
+function padBits(pad) {
+  let bits = 0;
+  const buttons = pad.buttons || [];
+  const pressed = (index) => Boolean(buttons[index] && buttons[index].pressed);
+  if (pressed(0)) bits |= BUTTON.A;
+  if (pressed(1)) bits |= BUTTON.B;
+  if (pressed(8)) bits |= BUTTON.SELECT;
+  if (pressed(9)) bits |= BUTTON.START;
+  if (pressed(12)) bits |= BUTTON.UP;
+  if (pressed(13)) bits |= BUTTON.DOWN;
+  if (pressed(14)) bits |= BUTTON.LEFT;
+  if (pressed(15)) bits |= BUTTON.RIGHT;
+  const axes = pad.axes || [];
+  const ax = axes[0] || 0;
+  const ay = axes[1] || 0;
+  const deadzone = 0.5;
+  if (ay < -deadzone) bits |= BUTTON.UP;
+  if (ay > deadzone) bits |= BUTTON.DOWN;
+  if (ax < -deadzone) bits |= BUTTON.LEFT;
+  if (ax > deadzone) bits |= BUTTON.RIGHT;
+  return bits;
+}
+
 function pollGamepad() {
-  state.gamepadBits = 0;
-  if (!navigator.getGamepads) return;
-  let pads;
-  try {
-    pads = navigator.getGamepads();
-  } catch {
-    return;
+  // The first connected pad drives controller port 0, the second port 1.
+  const bits = [0, 0];
+  if (navigator.getGamepads) {
+    let pads;
+    try {
+      pads = navigator.getGamepads();
+    } catch {
+      pads = [];
+    }
+    let slot = 0;
+    for (const pad of pads) {
+      if (!pad || !pad.connected) continue;
+      bits[slot] = padBits(pad);
+      slot++;
+      if (slot >= bits.length) break;
+    }
   }
-  for (const pad of pads) {
-    if (!pad || !pad.connected) continue;
-    const buttons = pad.buttons || [];
-    const pressed = (index) => Boolean(buttons[index] && buttons[index].pressed);
-    if (pressed(0)) state.gamepadBits |= BUTTON.A;
-    if (pressed(1)) state.gamepadBits |= BUTTON.B;
-    if (pressed(8)) state.gamepadBits |= BUTTON.SELECT;
-    if (pressed(9)) state.gamepadBits |= BUTTON.START;
-    if (pressed(12)) state.gamepadBits |= BUTTON.UP;
-    if (pressed(13)) state.gamepadBits |= BUTTON.DOWN;
-    if (pressed(14)) state.gamepadBits |= BUTTON.LEFT;
-    if (pressed(15)) state.gamepadBits |= BUTTON.RIGHT;
-    const axes = pad.axes || [];
-    const ax = axes[0] || 0;
-    const ay = axes[1] || 0;
-    const deadzone = 0.5;
-    if (ay < -deadzone) state.gamepadBits |= BUTTON.UP;
-    if (ay > deadzone) state.gamepadBits |= BUTTON.DOWN;
-    if (ax < -deadzone) state.gamepadBits |= BUTTON.LEFT;
-    if (ax > deadzone) state.gamepadBits |= BUTTON.RIGHT;
-    break;
-  }
+  state.gamepadBits = bits;
 }
 
 function currentButtons() {
-  return keyboardBits() | state.touchBits | state.gamepadBits;
+  // Keyboard and touch controls belong to player 1 (port 0).
+  return keyboardBits() | state.touchBits | state.gamepadBits[0];
+}
+
+function applyButtons() {
+  if (!state.emulator) return;
+  state.emulator.set_buttons(0, currentButtons());
+  state.emulator.set_buttons(1, state.gamepadBits[1] || 0);
 }
 
 // ------------------------------------------------------------- ROM & slots
@@ -685,7 +704,7 @@ function frameLoop(now) {
   let ran = 0;
   const started = performance.now();
   while (state.accumulator >= frameSeconds && ran < MAX_FRAMES_PER_UI_TICK) {
-    emulator.set_buttons(currentButtons());
+    applyButtons();
     emulator.run_frame();
     pushAudio();
     state.accumulator -= frameSeconds;
@@ -941,7 +960,7 @@ async function main() {
       state.paused = true;
       let ran = 0;
       for (let i = 0; i < frames; i++) {
-        state.emulator.set_buttons(currentButtons());
+        applyButtons();
         state.emulator.run_frame();
         pushAudio();
         state.emulatedFrames++;
@@ -993,7 +1012,7 @@ async function main() {
       return state.touchBits;
     },
     get gamepadBits() {
-      return state.gamepadBits;
+      return state.gamepadBits.slice();
     },
     get keyboardBits() {
       return keyboardBits();

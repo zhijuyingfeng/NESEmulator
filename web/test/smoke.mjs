@@ -236,19 +236,23 @@ async function runBrowser(name) {
   }
   await page.uncheck('#touch-toggle');
 
-  // 8. Gamepad API mapping (fake gamepad).
+  // 8. Gamepad API mapping: two pads drive ports 0 and 1.
   await page.evaluate(() => {
-    const fake = {
+    const pad = (pressedIndex) => ({
       connected: true,
       mapping: 'standard',
-      buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: i === 0, value: i === 0 ? 1 : 0 })),
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: i === pressedIndex,
+        value: i === pressedIndex ? 1 : 0,
+      })),
       axes: [0, 0, 0, 0],
-    };
-    navigator.getGamepads = () => [fake];
+    });
+    navigator.getGamepads = () => [pad(0), pad(1)];
   });
   await page.waitForTimeout(150);
-  const padBits = await page.evaluate(() => window.__nes.gamepadBits);
-  check((padBits & 0x01) === 0x01, 'gamepad A button maps to A bit');
+  const padBits = await page.evaluate(() => window.__nes.gamepadBits.slice());
+  check((padBits[0] & 0x01) === 0x01 && (padBits[1] & 0x02) === 0x02,
+    `two gamepads map to ports 0/1 (${padBits.join(', ')})`);
   await page.evaluate(() => {
     navigator.getGamepads = () => [];
   });

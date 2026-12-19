@@ -156,7 +156,8 @@ git tag v0.1.0 && git push origin v0.1.0
    或直接运行 AppImage；Windows 运行 setup；macOS 打开 dmg 拖入 Applications。
 2. 启动应用，确认图标（Dock/任务栏/应用菜单）正确显示。
 3. 打开 ROM：命令行参数、拖放、文件关联双击/“打开方式”。
-4. 完整玩一局（键盘 + 手柄；左摇杆应能移动 D-pad），存档/读档，重启后设置保留。
+4. 完整玩一局（键盘 + 手柄；左摇杆应能移动 D-pad；同时连接两个手柄时
+   Player 1/2 分别驱动两个 NES 端口，双人游戏可验证），存档/读档，重启后设置保留。
    macOS 上若手柄未出现在 Controls 页，请在 系统设置 → 隐私与安全性 → 输入监控
    中允许应用后点击 Refresh。
 5. 检查数据目录（见上）下生成 `settings.json` 与 `saves/`。

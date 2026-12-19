@@ -399,7 +399,6 @@ impl Ppu {
     }
 
     #[inline]
-    #[inline]
     fn advance_dot(&mut self, rendering_enabled: bool) {
         // On odd frames the pre-render scanline is one dot shorter when
         // rendering is enabled (dot 340 is skipped).

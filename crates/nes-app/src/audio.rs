@@ -30,18 +30,14 @@ impl AudioOutput {
             format: Some(AudioFormat::f32_sys()),
         };
         let device = subsystem.open_playback_device(&spec).ok()?;
-        let actual_rate = device
-            .format()
-            .ok()
-            .and_then(|(spec, _)| spec.freq)
-            .unwrap_or(sample_rate as i32) as u32;
-        let stream = device.open_device_stream(None).ok()?;
-        // Streams opened from a device with no explicit spec use the device's
-        // format; the device was opened with f32 stereo at `sample_rate`.
+        // Pass the spec explicitly: the stream's app-side (input) format is
+        // then f32 stereo at `sample_rate`, and SDL converts to the device's
+        // hardware format internally. `queued_bytes()` is in this input format.
+        let stream = device.open_device_stream(Some(&spec)).ok()?;
         stream.resume().ok()?;
         Some(Self {
             stream,
-            sample_rate: actual_rate.max(1),
+            sample_rate: sample_rate.max(1),
             silent: false,
             total_samples: 0,
         })

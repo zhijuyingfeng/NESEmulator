@@ -56,6 +56,8 @@ pub struct Ppu {
     line_fine_x: u8,
     sprites: [SpriteSlot; 8],
     sprite_count: usize,
+    cycle: u64,
+    a12: bool,
 }
 
 impl Ppu {
@@ -87,6 +89,8 @@ impl Ppu {
             line_fine_x: 0,
             sprites: [SpriteSlot::default(); 8],
             sprite_count: 0,
+            cycle: 0,
+            a12: false,
         }
     }
 
@@ -134,7 +138,32 @@ impl Ppu {
             }
         }
 
+        let a12 = self.a12_level();
+        if a12 != self.a12 {
+            self.a12 = a12;
+            mapper.on_ppu_a12(a12, self.cycle);
+        }
+        self.cycle = self.cycle.wrapping_add(1);
         self.advance_dot(rendering_enabled);
+    }
+
+    fn a12_level(&self) -> bool {
+        let rendering_enabled = self.mask & 0x18 != 0;
+        if !rendering_enabled || !(self.scanline < 240 || self.scanline == 261) {
+            // Outside active rendering the PPU address is driven by v, which
+            // is how MMC3 test ROMs manually clock A12 via $2006/$2007.
+            return self.v & 0x1000 != 0;
+        }
+        let (phase, table_high) = if (1..=256).contains(&self.dot) {
+            ((self.dot - 1) % 8, self.control & 0x10 != 0)
+        } else if (321..=336).contains(&self.dot) {
+            ((self.dot - 321) % 8, self.control & 0x10 != 0)
+        } else if (257..=320).contains(&self.dot) {
+            ((self.dot - 257) % 8, self.control & 0x08 != 0)
+        } else {
+            return false;
+        };
+        phase >= 4 && table_high
     }
 
     fn advance_dot(&mut self, rendering_enabled: bool) {
@@ -162,6 +191,11 @@ impl Ppu {
     /// Current `(scanline, dot)` position.
     pub fn position(&self) -> (u16, u16) {
         (self.scanline, self.dot)
+    }
+
+    /// Monotonic PPU dot counter (used by mapper A12/IRQ timing).
+    pub(crate) fn cycle(&self) -> u64 {
+        self.cycle
     }
 
     /// Whether the visible part of a frame has completed.
@@ -386,6 +420,8 @@ impl Ppu {
             Mirroring::Horizontal => (offset & 0x03FF) | ((offset >> 1) & 0x0400),
             Mirroring::Vertical => offset & 0x07FF,
             Mirroring::FourScreen => offset & 0x0FFF,
+            Mirroring::OneScreenLower => offset & 0x03FF,
+            Mirroring::OneScreenUpper => 0x0400 | (offset & 0x03FF),
         };
         usize::from(index)
     }

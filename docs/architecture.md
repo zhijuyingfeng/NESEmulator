@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：C3 已实现（在 C2 基础上加入 2A03 APU、frame/DMC IRQ、混音、采样与 WAV 导出）。
+> 状态：C4 已实现（在 C3 基础上加入 UxROM、CNROM、MMC1、MMC3、A12/IRQ 与 mapper 状态序列化）。
 > 范围与阶段见 [技术选型](./tech-selection.md) 和 [演进路线图](./roadmap.md)。
 
 ```text
@@ -13,7 +13,7 @@ nes-core（纯 Rust，无平台依赖）
 依赖方向固定为 `nes-core → nes-headless / nes-app → platforms/*`；核心没有窗口、
 音频设备、文件系统或 UI 依赖（`#![forbid(unsafe_code)]`）。
 
-## 核心模块（C3）
+## 核心模块（C4）
 
 | 模块 | 职责 | 状态 |
 |---|---|---|
@@ -21,17 +21,20 @@ nes-core（纯 Rust，无平台依赖）
 | `region` | `Region`（NTSC/PAL/Dendy）与 CPU 时钟常量 | 类型与时钟常量已完成；PPU 区域时序在 C5 接入 |
 | `buttons` | 手柄按键位图（A/B/Select/Start/Up/Down/Left/Right） | 完成 |
 | `frame` | 256×240 RGBA8 帧缓冲 | 完成（由 PPU 每帧填充） |
-| `cartridge` | iNES/NES 2.0 文件头解析、PRG/CHR、trainer、镜像 | 完成（8 KiB PRG RAM 已提前加入；部分 NES 2.0 扩展字段待 C4） |
-| `mapper` | `Mapper` trait + 工厂 | 完成（仅 NROM） |
-| `mapper::nrom` | NROM：16 KiB PRG 镜像、CHR ROM/RAM | 完成 |
-| `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄、PPU 寄存器窗口、OAM/DMC DMA 钩子、APU 寄存器与 IRQ、mapper 路由 | 完成 |
+| `cartridge` | iNES/NES 2.0 文件头解析、PRG/CHR、trainer、镜像、NES 2.0 PRG RAM/NVRAM 大小 | 完成（trainer 写入 PRG RAM `$7000`；部分扩展字段仍未使用） |
+| `mapper` | `Mapper` trait + 工厂、PRG RAM/CHR 公共辅助、mapper 状态序列化 | 完成（NROM/MMC1/UxROM/CNROM/MMC3） |
+| `mapper::mmc1` | MMC1：5 位串行寄存器、PRG/CHR banking、单屏/H/V 镜像 | 完成 |
+| `mapper::uxrom` | UxROM：16 KiB PRG bank + 固定末 bank | 完成（未实现 bus conflicts） |
+| `mapper::cnrom` | CNROM：8 KiB CHR bank、固定 PRG | 完成（未实现 bus conflicts） |
+| `mapper::mmc3` | MMC3：PRG/CHR banking、镜像、PRG RAM protect、A12 扫描线 IRQ | 完成（已知子周期差异见“Mapper 已知限制”） |
+| `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄、PPU 寄存器窗口、OAM/DMC DMA 钩子、APU 与 mapper IRQ、mapper 路由 | 完成 |
 | `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | CPU/PPU/APU 已接入；`run_frame` 运行到 VBlank |
 | `cpu` | 2A03：256 个 opcode、寄存器/标志、周期计数、BRK/NMI/IRQ/Reset | 完成（nestest 8,991/8,991） |
 | `ppu` | PPU 2C02：寄存器、Loopy 滚动、nametable/调色板、背景/精灵、VBlank/NMI、sprite 0、OAM DMA | 完成（已知边界见“PPU 已知限制”） |
 | `apu` | APU 2A03：双脉冲、三角、噪声、DMC、length/envelope/sweep、frame counter、混音、采样 | 完成（已知边界见“APU 已知限制”） |
 | `state` | 存档格式 | 占位（C5） |
 
-## 公开 API（C3）
+## 公开 API（C4）
 
 ```rust
 pub struct EmulatorConfig { pub region: Region, pub sample_rate: u32 }
@@ -51,7 +54,7 @@ impl Emulator {
 此外提供只读的 `config()` / `cartridge()` / `cpu()` / `bus()`，以及调试/测试用的
 `cpu_mut()` / `bus_mut()`；前端和日志工具不直接依赖内部字段。
 
-## CPU 地址空间（C3）
+## CPU 地址空间（C4）
 
 | 范围 | 行为 |
 |---|---|
@@ -115,6 +118,9 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   PPU 直到该标志，返回刚完成的 256×240 可见帧。
 - OAM DMA、`$2004` 读写、OAMADDR 自增均已实现；渲染期间 dots 257-320 会把
   OAMADDR 强制归零，精灵求值从当前 OAMADDR 开始。
+- 每个 PPU dot 维护单调 cycle 计数并向 mapper 通知 A12 电平变化：渲染期间由
+  background/sprite pattern fetch 相位和 `$2000` 表选择产生；非渲染期间由 `v`
+  的 bit 12 产生（支持 MMC3 测试 ROM 通过 `$2006/$2007` 手动 clock A12）。
 
 ### PPU 已知限制（C2 记录）
 
@@ -144,8 +150,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 ### APU 已知限制（C3 记录）
 
 - frame counter 使用固定阈值，没有实现真实硬件的 APU-cycle 相位抖动、power-on
-  的 9-12 cycle 延迟和精确 `$4017` 重写时序；blargg `apu_test` 的 frame IRQ/timing
-  子项可能因此失败（`apu_test` 为 MMC1，需 C4 才能真正运行）。
+  的 9-12 cycle 延迟和精确 `$4017` 重写时序；blargg `apu_test` 的 jitter/timing
+  子项因此失败（详细结果见 [apu-tests.md](./apu-tests.md)）。
 - `Emulator::reset` 目前把 APU 完全重初始化为上电状态；硬件 reset 会保留部分 APU
   状态（如 `$4017` 模式/上次写入值），`apu_reset` 记录到差异。
 - DMC DMA 只在指令边界服务，未实现指令中途抢占、精确 halt/alignment 周期与
@@ -154,15 +160,41 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - 三角 timer 重载 period 值（P+1 CPU cycle 步进）；噪声/DMC 表值即完整 CPU 周期，
   重载 period-1；均未做逐周期 jitter 修正；DMC 与非线性和混音表为常用公式实现。
 
-## 卡带与 Mapper 边界
+## 卡带与 Mapper（C4）
 
 - `Cartridge` 持有解析后的 PRG、CHR（ROM 或 RAM）、trainer 与头部元数据。
 - `Mapper` trait 每次访问都拿到 `&mut Cartridge`，因此 mapper 不需要共享所有权或
   内部可变性；`Nrom` 只做映射，不持有 ROM 数据。
 - mirroring 存在 mapper 中（`mapper.mirroring()`），供 PPU 使用；NROM 直接
-  采用头部声明并支持 `FourScreen`。
-- NROM 的 8 KiB PRG RAM 已实现（`$6000-$7FFF`），供测试 ROM 和电池存档使用；
-  trainer 映射、更多 mapper 和 NES 2.0 PRG RAM 大小留在 C4。
+  采用头部声明并支持 `FourScreen`；MMC1/MMC3 可动态选择单屏/H/V/FourScreen。
+- 已实现的 mapper：
+  - NROM (0)：16 KiB PRG 镜像或 32 KiB 直接映射，CHR ROM/RAM。
+  - MMC1 (1)：5 位串行端口（地址 bits 14-13 选择寄存器）、PRG 32/16 KiB 模式、
+    CHR 8/4 KiB 模式、单屏/H/V 镜像；`$8000` bit7 清 shift 并 OR `0x0C`（PRG mode 3）。
+  - UxROM (2)：`$8000-$BFFF` 切换 16 KiB bank，`$C000-$FFFF` 固定最后 bank。
+  - CNROM (3)：`$8000-$FFFF` 写选择 8 KiB CHR bank，PRG 固定。
+  - MMC3 (4)：8/16 KiB PRG、1/2 KiB CHR banking、镜像、PRG RAM enable/protect、
+    `$C000-$E001` IRQ latch/reload/enable/ack、10 PPU dot A12 low filter 与
+    6 PPU dot IRQ 输出延迟。
+- PRG RAM：所有已实现 mapper 在 `$6000-$7FFF` 提供 PRG RAM；NES 2.0 的 byte 10
+  解码 volatile/NVRAM 大小，二者都声明为 0 时仍保留 8 KiB 兼容回退。iNES trainer
+  在解析时装入 PRG RAM 的 `$7000-$71FF`。
+- mapper 状态：`Mapper::save_state/load_state` 序列化各自的 bank/IRQ/shift 字段，
+  每个 mapper 有往返单元测试；完整机器状态封装在 C5 的 `state` 中。
+- MMC3 A12：每个可见/pre-render scanline 在渲染时产生一次有效上升（取决于
+  `$2000` 模式），通过 8-dot low filter 后 clock IRQ counter；`$2006/$2007`
+  手动 VRAM 访问在非渲染期间通过 `v` 的 bit 12 产生 A12 变化。
+
+### Mapper 已知限制（C4 记录）
+
+- UxROM/CNROM 未实现总线冲突（bus conflicts）；测试 ROM 与常见兼容写法可通过。
+- MMC3 未区分 revision A/B 的 reload/IRQ 细节；`6-MMC6`/alternate revision 类 ROM
+  按设计失败。
+- MMC3 A12 由渲染 fetch 相位近似产生（10 PPU dot low filter）且 IRQ 输出延迟
+  6 个 PPU dot；`mmc3_test` v1/v2 的 1–5 项通过，alternate revision（MMC6/
+  MMC3 rev B alt）按设计失败，详细记录在 [mapper-tests.md](./mapper-tests.md)。
+- MMC1 上电/复位 control 从 iNES header mirroring 初始化（PRG mode 3、CHR mode 0），
+  而不是完全复现芯片随机上电状态；串行端口 5 次写入和 bit7 reset 已实现。
 
 ## 确定性与 open bus
 
@@ -186,8 +218,9 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
 时输出 `nestest: 8991 instructions matched`，否则打印首个差异并以非 0 退出。
 `--hash` 输出最后一帧的 FNV-1a 64-bit 哈希；`--expect <ADDR>=<VALUE>` 在运行结束后
 检查 CPU 地址空间中的字节（可重复），用于测试 ROM 的结果校验。测试 ROM 用
-`scripts/fetch-test-roms.sh` / `scripts/fetch-ppu-test-roms.sh` 下载到 `tests/roms/`
-（不入库）。`--wav` 把生成的音频导出为单声道 16-bit PCM WAV（采样率取自配置）。
+`scripts/fetch-test-roms.sh` / `scripts/fetch-ppu-test-roms.sh` /
+`scripts/fetch-mapper-test-roms.sh` 下载到 `tests/roms/`（不入库）。`--wav` 把生成
+的音频导出为单声道 16-bit PCM WAV（采样率取自配置）。
 
 ## 测试
 
@@ -195,7 +228,8 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
   镜像与 trainer、NROM/PRG RAM 映射、总线映射/open bus/手柄移位寄存器、CPU 指令/
   标志/周期/BRK/NMI/IRQ、PPU 寄存器/调色板镜像/VBlank/NMI/背景渲染/sprite 0、
   背景 palette hack、OAMADDR 归零、滚动/裁剪、奇数帧跳帧、OAM DMA、NMI 运行帧、
-  合成背景帧哈希、APU 通道/IRQ/混音/采样/WAV 与 API 行为。
+  合成背景帧哈希、APU 通道/IRQ/混音/采样/WAV、NROM/MMC1/UxROM/CNROM/MMC3 banking
+  与镜像、A12/IRQ、PRG RAM/trainer、mapper 状态往返与 API 行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
   二进制，校验 PPM 输出、nestest 匹配/不匹配与错误路径）。
 - CI 在 `.github/workflows/ci.yml`：
@@ -208,10 +242,12 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
   - `ppu-rom-tests`：用 `scripts/fetch-ppu-test-roms.sh` 下载 17 个 NROM PPU 测试 ROM，
     再用 `scripts/run-ppu-test-roms.sh` 运行 300 帧，要求 `$F8 == 1`，并对其中 3 个
     ROM 校验最终帧哈希。
+  - `mapper-rom-tests`：用 `scripts/fetch-mapper-test-roms.sh` 下载 MMC1/CNROM/MMC3
+    测试 ROM 子集，再用 `scripts/run-mapper-test-roms.sh` 运行，要求 `$6000 == 0`。
 - 更完整的 PPU ROM 测试结果（含未在 CI 运行的项）记录在 [ppu-tests.md](./ppu-tests.md)。
 - APU 测试记录与已知差异见 [apu-tests.md](./apu-tests.md)。
+- Mapper ROM 测试记录与已知差异见 [mapper-tests.md](./mapper-tests.md)。
 
 ## 下一阶段入口
 
-- C4：更多 mapper（MMC1/CNROM/MMC3...）、trainer 映射与 NES 2.0 PRG RAM 大小。
 - C5：`state` 序列化及确定性回归。

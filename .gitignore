@@ -5,3 +5,4 @@
 tests/roms/nestest.nes
 tests/roms/nestest.log
 tests/roms/ppu/
+tests/roms/mapper/

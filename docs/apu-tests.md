@@ -21,8 +21,24 @@
 
 ### `apu_test`
 
-主 ROM 使用 mapper 1（MMC1），当前 C3 尚未实现 MMC1，**暂无法加载**；已记录为
-依赖 C4 的测试，C4 加入 MMC1 后再运行并补充结果。
+主 ROM 使用 mapper 1（MMC1）；C4 加入 MMC1 后可运行。主 ROM 在 `4-jitter` 失败
+（`Frame irq is set too soon`），与下面的 frame counter 时序限制一致。
+
+`rom_singles` 逐项结果（3000 帧，`$6000` 状态码）：
+
+| ROM | 结果 | 诊断 |
+|---|---|---|
+| `1-len_ctr.nes` | `$00` 通过 | `1-len_ctr..Passed.` |
+| `2-len_table.nes` | `$00` 通过 | `2-len_table..Passed.` |
+| `3-irq_flag.nes` | `$00` 通过 | `3-irq_flag..Passed.` |
+| `4-jitter.nes` | `$02` 失败 | `Frame irq is set too soon` (#2) |
+| `5-len_timing.nes` | `$02` 失败 | `First length of mode 0 is too soon` (#2) |
+| `6-irq_flag_timing.nes` | `$02` 失败 | `Flag first set too soon` (#2) |
+| `7-dmc_basics.nes` | `$13` 失败 | `There should be a one-byte buffer...` (#19) |
+| `8-dmc_rates.nes` | `$02` 失败 | `Rate 0's period is too short` (#2) |
+
+这些失败来自 C3 已记录的简化 frame counter/DMC DMA 语义；`7-dmc_basics` 与
+`8-dmc_rates` 表明 DMC sample buffer/status 与 DMA 服务时机仍需在 C5 精度项中细化。
 
 ### `apu_reset`（NROM，300 帧）
 

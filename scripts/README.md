@@ -33,3 +33,16 @@ cargo build --release -p nes-headless
 `run-ppu-test-roms.sh` 对每个 ROM 运行 300 帧，要求 `$F8 == 1`；其中
 `sprite_hit_01`、`vbl_1.frame_basics`、`overflow_1.Basics` 还校验最终帧的
 FNV-1a 哈希。
+
+## fetch-mapper-test-roms.sh / run-mapper-test-roms.sh
+
+下载并运行 CI 使用的 mapper 测试子集：MMC1 的 APU 单项（1-len_ctr/2-len_table/
+3-irq_flag）、CNROM 的 `ppu_read_buffer`、MMC3 的 `1-clocking`/`2-details`/
+`3-A12_clocking`/`4-scanline_timing`。文件位于 `tests/roms/mapper/`（已加入
+`.gitignore`），每个 ROM 校验 SHA-256：
+
+```bash
+./scripts/fetch-mapper-test-roms.sh
+cargo build --release -p nes-headless
+./scripts/run-mapper-test-roms.sh
+```

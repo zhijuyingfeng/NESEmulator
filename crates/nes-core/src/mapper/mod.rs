@@ -4,11 +4,19 @@ use std::fmt;
 
 use crate::address::{CpuAddr, PpuAddr};
 use crate::cartridge::{Cartridge, Mirroring};
-use crate::error::RomError;
+use crate::error::{RomError, StateError};
 
+pub mod cnrom;
+pub mod mmc1;
+pub mod mmc3;
 pub mod nrom;
+pub mod uxrom;
 
+pub use cnrom::CnRom;
+pub use mmc1::Mmc1;
+pub use mmc3::Mmc3;
 pub use nrom::Nrom;
+pub use uxrom::UxRom;
 
 /// A cartridge mapper: CPU/PPU address translation plus mapper-owned state.
 ///
@@ -33,13 +41,84 @@ pub trait Mapper: fmt::Debug {
 
     /// Reset mapper registers (called from `Bus::reset`).
     fn reset(&mut self) {}
+
+    /// Current level of the mapper's IRQ line.
+    fn irq_line(&self) -> bool {
+        false
+    }
+
+    /// Mapper IRQ line sampled at a specific PPU cycle (MMC3 delays its
+    /// output by one CPU cycle).
+    fn irq_line_at(&self, _ppu_cycle: u64) -> bool {
+        self.irq_line()
+    }
+
+    /// Notification of a PPU A12 level change (used by MMC3).
+    fn on_ppu_a12(&mut self, _high: bool, _ppu_cycle: u64) {}
+
+    /// Serialize mapper-owned state (without the cartridge memories).
+    fn save_state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Restore mapper-owned state from [`Mapper::save_state`].
+    fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidFormat)
+        }
+    }
 }
 
 /// Construct the mapper for a parsed cartridge.
 pub fn create(cart: &Cartridge) -> Result<Box<dyn Mapper>, RomError> {
     match cart.mapper() {
         0 => Ok(Box::new(Nrom::new(cart.mirroring()))),
+        1 => Ok(Box::new(Mmc1::new(cart.mirroring()))),
+        2 => Ok(Box::new(UxRom::new(cart.mirroring()))),
+        3 => Ok(Box::new(CnRom::new(cart.mirroring()))),
+        4 => Ok(Box::new(Mmc3::new(cart.mirroring()))),
         mapper => Err(RomError::UnsupportedMapper(mapper)),
+    }
+}
+
+pub(crate) fn prg_ram_read(addr: CpuAddr, cart: &Cartridge) -> Option<u8> {
+    if (0x6000..=0x7FFF).contains(&addr.get()) {
+        let ram = cart.prg_ram();
+        Some(ram[usize::from(addr.get() - 0x6000) % ram.len()])
+    } else {
+        None
+    }
+}
+
+pub(crate) fn prg_ram_write(addr: CpuAddr, value: u8, cart: &mut Cartridge) -> bool {
+    if (0x6000..=0x7FFF).contains(&addr.get()) {
+        let ram = cart.prg_ram_mut();
+        let offset = usize::from(addr.get() - 0x6000);
+        ram[offset % ram.len()] = value;
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn chr_read(cart: &Cartridge, offset: usize) -> u8 {
+    let chr = cart.chr();
+    if chr.is_empty() {
+        0
+    } else {
+        chr[offset % chr.len()]
+    }
+}
+
+pub(crate) fn chr_write(cart: &mut Cartridge, offset: usize, value: u8) {
+    if !cart.chr_ram() {
+        return;
+    }
+    let len = cart.chr().len();
+    if len > 0 {
+        cart.chr_mut()[offset % len] = value;
     }
 }
 
@@ -66,7 +145,15 @@ mod tests {
 
     #[test]
     fn rejects_unimplemented_mappers() {
-        let cart = Cartridge::parse(&rom_with_mapper(1)).unwrap();
-        assert_eq!(create(&cart).unwrap_err(), RomError::UnsupportedMapper(1));
+        let cart = Cartridge::parse(&rom_with_mapper(5)).unwrap();
+        assert_eq!(create(&cart).unwrap_err(), RomError::UnsupportedMapper(5));
+    }
+
+    #[test]
+    fn creates_all_phase_c4_mappers() {
+        for mapper in 1..=4u16 {
+            let cart = Cartridge::parse(&rom_with_mapper(mapper)).unwrap();
+            assert!(create(&cart).is_ok(), "mapper {mapper}");
+        }
     }
 }

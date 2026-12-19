@@ -28,6 +28,10 @@ pub enum Mirroring {
     Vertical,
     /// Four independent nametables.
     FourScreen,
+    /// Mapper-controlled single-screen mirroring using nametable 0.
+    OneScreenLower,
+    /// Mapper-controlled single-screen mirroring using nametable 1.
+    OneScreenUpper,
 }
 
 impl fmt::Display for Mirroring {
@@ -36,6 +40,8 @@ impl fmt::Display for Mirroring {
             Self::Horizontal => "horizontal",
             Self::Vertical => "vertical",
             Self::FourScreen => "four-screen",
+            Self::OneScreenLower => "one-screen (lower)",
+            Self::OneScreenUpper => "one-screen (upper)",
         })
     }
 }
@@ -77,6 +83,10 @@ pub struct Header {
     pub prg_rom_size: usize,
     /// CHR ROM size in bytes; 0 means CHR RAM.
     pub chr_rom_size: usize,
+    /// Volatile PRG RAM size declared by the header.
+    pub prg_ram_size: usize,
+    /// Battery-backed PRG NVRAM size declared by the header.
+    pub prg_nvram_size: usize,
 }
 
 /// A parsed cartridge: header metadata plus PRG/CHR memories.
@@ -140,6 +150,14 @@ impl Cartridge {
         let battery = flags6 & 0x02 != 0;
         let has_trainer = flags6 & 0x04 != 0;
         let trainer_len = if has_trainer { TRAINER_LEN } else { 0 };
+        let (prg_ram_size, prg_nvram_size) = if format == HeaderFormat::Nes2 {
+            (
+                decode_ram_size(rom[10] & 0x0F)?,
+                decode_ram_size(rom[10] >> 4)?,
+            )
+        } else {
+            (8 * 1024, 0)
+        };
 
         let expected = HEADER_LEN
             .checked_add(trainer_len)
@@ -176,15 +194,24 @@ impl Cartridge {
             trainer: has_trainer,
             prg_rom_size,
             chr_rom_size,
+            prg_ram_size,
+            prg_nvram_size,
         };
+        let ram_size = prg_ram_size
+            .checked_add(prg_nvram_size)
+            .ok_or(RomError::SizeOverflow)?
+            .max(8 * 1024);
+        let mut prg_ram = vec![0; ram_size].into_boxed_slice();
+        if let Some(trainer_data) = &trainer {
+            // The iNES trainer is loaded into PRG RAM at $7000-$71FF.
+            prg_ram[0x1000..0x1000 + TRAINER_LEN].copy_from_slice(trainer_data);
+        }
         Ok(Self {
             header,
             prg_rom,
             chr_mem,
             trainer,
-            // C4 will size PRG RAM from NES 2.0 fields; 8 KiB is the common
-            // NROM default and is what the third-party test ROMs expect.
-            prg_ram: vec![0; 8 * 1024].into_boxed_slice(),
+            prg_ram,
         })
     }
 
@@ -262,6 +289,16 @@ fn decode_rom_size(
         banks.checked_mul(bank_size).ok_or(RomError::SizeOverflow)?
     };
     Ok(size)
+}
+
+fn decode_ram_size(shift: u8) -> Result<usize, RomError> {
+    if shift == 0 {
+        return Ok(0);
+    }
+    let base = 64usize
+        .checked_shl(u32::from(shift))
+        .ok_or(RomError::SizeOverflow)?;
+    Ok(base)
 }
 
 #[cfg(test)]
@@ -377,6 +414,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_nes2_prg_ram_sizes_and_loads_trainer_into_prg_ram() {
+        let mut trainer = vec![0u8; TRAINER_LEN];
+        for (index, byte) in trainer.iter_mut().enumerate() {
+            *byte = index as u8;
+        }
+        let mut rom = vec![0u8; HEADER_LEN];
+        rom[..4].copy_from_slice(b"NES\x1A");
+        rom[4] = 1; // 16 KiB PRG ROM
+        rom[5] = 1; // 8 KiB CHR ROM
+        rom[6] = 0x04; // trainer present
+        rom[7] = 0x08; // NES 2.0
+        rom[9] = 0x0F; // no PRG/CHR ROM MSB extension
+        rom[10] = 0x57; // PRG RAM shift 7 (8 KiB), NVRAM shift 5 (2 KiB)
+        rom.extend_from_slice(&trainer);
+        rom.extend_from_slice(&vec![0u8; 16 * 1024 + 8 * 1024]);
+
+        let cart = Cartridge::parse(&rom).unwrap();
+        assert_eq!(cart.header().prg_ram_size, 8 * 1024);
+        assert_eq!(cart.header().prg_nvram_size, 2 * 1024);
+        assert_eq!(cart.prg_ram().len(), 10 * 1024);
+        // Trainer bytes are loaded at CPU $7000-$71FF (offset $1000 in PRG RAM).
+        assert_eq!(&cart.prg_ram()[0x1000..0x1000 + TRAINER_LEN], &trainer[..]);
+        assert_eq!(cart.trainer(), Some(&trainer[..]));
+    }
+
+    #[test]
     fn parses_nes2_exponent_encoded_sizes() {
         let mut rom = vec![0u8; HEADER_LEN];
         rom[..4].copy_from_slice(b"NES\x1A");
@@ -442,5 +505,7 @@ mod tests {
         assert_eq!(Mirroring::Horizontal.to_string(), "horizontal");
         assert_eq!(Mirroring::Vertical.to_string(), "vertical");
         assert_eq!(Mirroring::FourScreen.to_string(), "four-screen");
+        assert_eq!(Mirroring::OneScreenLower.to_string(), "one-screen (lower)");
+        assert_eq!(Mirroring::OneScreenUpper.to_string(), "one-screen (upper)");
     }
 }

@@ -220,7 +220,7 @@ impl Bus {
 
     /// Combined level-sensitive IRQ line from APU and mapper IRQ sources.
     pub(crate) fn irq_line(&self) -> bool {
-        self.apu.irq_line()
+        self.apu.irq_line() || self.mapper.irq_line_at(self.ppu.cycle())
     }
 
     /// Consume a pending DMC DMA request address.

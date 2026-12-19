@@ -73,3 +73,16 @@ jobs:
         run: cargo build --release -p nes-headless
       - name: Run PPU test ROMs
         run: ./scripts/run-ppu-test-roms.sh
+
+  mapper-rom-tests:
+    name: Mapper test ROMs (MMC1/CNROM/MMC3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch mapper test ROMs
+        run: ./scripts/fetch-mapper-test-roms.sh
+      - name: Build headless (release)
+        run: cargo build --release -p nes-headless
+      - name: Run mapper test ROMs
+        run: ./scripts/run-mapper-test-roms.sh

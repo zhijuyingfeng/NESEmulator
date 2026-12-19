@@ -187,8 +187,8 @@ mod tests {
 
     #[test]
     fn unsupported_mapper_is_rejected() {
-        let error = Emulator::new(&nrom_rom(1), EmulatorConfig::default()).unwrap_err();
-        assert_eq!(error, RomError::UnsupportedMapper(1));
+        let error = Emulator::new(&nrom_rom(5), EmulatorConfig::default()).unwrap_err();
+        assert_eq!(error, RomError::UnsupportedMapper(5));
     }
 
     #[test]

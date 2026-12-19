@@ -93,6 +93,23 @@ fn nametable_mirroring_horizontal_and_vertical() {
 }
 
 #[test]
+fn one_screen_mirroring_maps_both_nametables_to_one_screen() {
+    assert_eq!(Ppu::nametable_index(0x0000, Mirroring::OneScreenLower), 0);
+    assert_eq!(
+        Ppu::nametable_index(0x0FFF, Mirroring::OneScreenLower),
+        0x03FF
+    );
+    assert_eq!(
+        Ppu::nametable_index(0x0000, Mirroring::OneScreenUpper),
+        0x0400
+    );
+    assert_eq!(
+        Ppu::nametable_index(0x0FFF, Mirroring::OneScreenUpper),
+        0x07FF
+    );
+}
+
+#[test]
 fn renders_background_tile_and_palette() {
     let (mut ppu, mut mapper, mut cart) = test_ppu();
 

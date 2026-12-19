@@ -9,3 +9,7 @@
 `tests/roms/ppu/` 存放 CI 使用的 NROM PPU 测试 ROM 集合，同样不入库；
 用 `./scripts/fetch-ppu-test-roms.sh` 下载，用
 `./scripts/run-ppu-test-roms.sh` 运行。
+
+`tests/roms/mapper/` 存放 MMC1/CNROM/MMC3 mapper 测试 ROM 子集；
+用 `./scripts/fetch-mapper-test-roms.sh` 下载，用
+`./scripts/run-mapper-test-roms.sh` 运行。

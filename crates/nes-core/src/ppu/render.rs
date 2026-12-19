@@ -184,9 +184,9 @@ impl Ppu {
     /// Discard the derived per-line caches after loading a state.
     ///
     /// The caches are not serialized. Falling back to per-pixel rendering for
-    /// the remainder of the current line is always correct (it is the
-    /// reference path and sees mid-line PPUCTRL/mapper/CHR changes), and the
-    /// next line rebuilds both caches at dot 0.
+    /// the remainder of the current line uses the reference path (it sees
+    /// mid-line PPUCTRL/mapper/CHR changes immediately, unlike the cache), and
+    /// the next line rebuilds both caches at dot 0.
     pub(crate) fn refresh_line_cache(&mut self) {
         self.bg_line_valid = false;
         self.sprite_line_valid = false;

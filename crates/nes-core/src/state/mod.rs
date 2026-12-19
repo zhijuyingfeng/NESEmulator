@@ -640,7 +640,14 @@ mod tests {
         );
 
         // Every required chunk missing in turn.
-        for missing_id in [CHUNK_CONFIG, CHUNK_CPU, CHUNK_BUS, CHUNK_PPU, CHUNK_APU] {
+        for missing_id in [
+            CHUNK_CONFIG,
+            CHUNK_CPU,
+            CHUNK_BUS,
+            CHUNK_PPU,
+            CHUNK_APU,
+            CHUNK_MAPPER,
+        ] {
             let chunk = all.iter().find(|c| c.0 == missing_id).unwrap();
             let mut missing = state.clone();
             missing.drain(chunk.2 - 6..chunk.2 + chunk.3);

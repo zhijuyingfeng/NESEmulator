@@ -67,7 +67,7 @@ impl fmt::Display for StateError {
         match self {
             Self::InvalidFormat => f.write_str("invalid save-state format"),
             Self::UnsupportedVersion(version) => {
-                write!(f, "unsupported save-state version {version}")
+                write!(f, "unsupported state version {version}")
             }
             Self::Corrupt => f.write_str("corrupt save-state data"),
         }

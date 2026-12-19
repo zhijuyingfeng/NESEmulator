@@ -335,6 +335,20 @@ fn audio_buffer_is_bounded_when_the_host_does_not_drain() {
 }
 
 #[test]
+fn state_validation_is_mode_aware_for_the_frame_counter() {
+    let mut apu = Apu::new(1_789_773, 48_000);
+    apu.frame_counter.cycles = 30_000; // valid only in 5-step mode
+    assert!(!apu.is_valid_state());
+    apu.frame_counter.mode5 = true;
+    assert!(apu.is_valid_state());
+    apu.frame_counter.cycles = 37_282;
+    assert!(!apu.is_valid_state());
+    apu.frame_counter.mode5 = false;
+    apu.frame_counter.cycles = 29_829;
+    assert!(apu.is_valid_state());
+}
+
+#[test]
 fn pulse_trigger_resets_duty_phase_and_dmc_uses_delta_counter() {
     let mut apu = test_apu();
     apu.write_register(0x4015, 0x01);

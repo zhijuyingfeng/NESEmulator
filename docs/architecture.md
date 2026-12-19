@@ -140,9 +140,9 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   外加 dot 0）求值；VBlank 或渲染关闭时每个 dot 求值。逐行缓存由滚动快照派生，
   不写入存档；读档后当前行剩余部分回退到逐像素路径，下一行在 dot 0 重建缓存。
   行中 mask/滚动变化回退到逐像素路径。
-  mid-scanline 的 PPUCTRL pattern-table 选择、mapper mirroring/CHR bank、CHR RAM
-  或 nametable 写入要到下一行才反映到 `bg_line`（旧的逐像素路径会立即看到），
-  属已记录的近似。
+  缓存生效时，mid-scanline 的 PPUCTRL pattern-table 选择、mapper mirroring/CHR
+  bank、CHR RAM 或 nametable 写入要到下一行才反映到 `bg_line`（逐像素路径会立即
+  看到），属已记录的近似。
 
 ### PPU 已知限制（C2 记录）
 
@@ -269,7 +269,9 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   包装。确定性：在帧边界（VBlank）保存时，`save → load → 运行 N 帧` 与直接继续
   N 帧的最终帧哈希、全部音频采样和 CPU cycle 相同。帧中途保存时 framebuffer 不
   在存档内，恢复后的第一帧只有当前行之后的像素被绘制（其余为空白）；从第二帧起
-  完全一致。随机字节与合法存档变异模糊测试不 panic。
+  在保存点附近没有依赖 mid-line PPUCTRL/mapper/CHR 变化的场景下完全一致（读档后
+  当前行剩余部分走逐像素参考路径，与缓存路径对 mid-line 写入的处理不同，属已记录
+  的 mid-scanline 近似范围）。随机字节与合法存档变异模糊测试不 panic。
 - 实测（Pi 4，nestest/NROM 16 KiB PRG + 8 KiB CHR RAM）：v3 为 300,505 字节、
   保存 1.85 ms、读取 1.06 ms；v4 为 46,588 字节（-84%）、保存 0.117 ms、
   读取 0.112 ms。CHR ROM 游戏不存 CHR，体积更小。

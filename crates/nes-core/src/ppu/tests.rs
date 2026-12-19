@@ -99,6 +99,17 @@ fn background_line_cache_matches_per_pixel_background() {
 }
 
 #[test]
+fn state_validation_rejects_out_of_range_fine_x() {
+    let (mut ppu, _mapper, _cart) = test_ppu();
+    assert!(ppu.is_valid_state());
+    ppu.fine_x = 8;
+    assert!(!ppu.is_valid_state());
+    ppu.fine_x = 0;
+    ppu.line_fine_x = 8;
+    assert!(!ppu.is_valid_state());
+}
+
+#[test]
 fn palette_writes_mirror_at_3f10() {
     let (mut ppu, mut mapper, mut cart) = test_ppu();
     write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F10, &[0x15]);

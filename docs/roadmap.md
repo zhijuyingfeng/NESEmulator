@@ -185,7 +185,7 @@
   Windows zip/Inno Setup 安装器、macOS `.app`/dmg 与可选签名/公证、三平台
   `desktop-smoke` 与打包 CI、tag 发布流程；Linux 产物在 Ubuntu 22.04 上构建并冒烟
   （glibc 2.35 下限），macOS 产物已在 macOS 15 arm64 上验证启动与文件打开，Windows
-  安装器/运行时随包发布，仍需在干净机器上验收；tag 发布流程首次发版时验证。
+  安装器/运行时随包发布，仍需在干净机器上验收；tag 发布流程已由 `v0.1.0` 验证。
 - 打包、图标、文件关联、默认路径、macOS 签名/公证、Windows 安装器、Linux AppImage/deb；CI 三平台构建；smoke test。
 
 退出标准：三个平台各有干净机器可安装运行的产物。

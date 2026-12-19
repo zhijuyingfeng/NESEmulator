@@ -61,6 +61,13 @@ impl Region {
         let (num, den) = self.ppu_dots_per_cpu_cycle();
         self.cpu_clock_hz() * num / den
     }
+
+    /// Nominal frames per second derived from the PPU clock and frame height.
+    ///
+    /// Used by frontends for frame pacing and the report API.
+    pub const fn frames_per_second(self) -> f64 {
+        self.ppu_clock_hz() as f64 / (341.0 * self.scanlines_per_frame() as f64)
+    }
 }
 
 #[cfg(test)]
@@ -92,5 +99,7 @@ mod tests {
         assert_eq!(Region::Ntsc.ppu_clock_hz(), 5_369_319);
         assert_eq!(Region::Pal.ppu_clock_hz(), 5_320_342);
         assert_eq!(Region::Dendy.ppu_clock_hz(), 5_320_344);
+        assert!((Region::Ntsc.frames_per_second() - 60.0988).abs() < 0.01);
+        assert!((Region::Pal.frames_per_second() - 50.0070).abs() < 0.01);
     }
 }

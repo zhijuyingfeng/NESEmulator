@@ -18,8 +18,8 @@ jobs:
           components: rustfmt, clippy
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (core + headless)
+        run: cargo clippy --workspace --exclude nes-app --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --exclude nes-app
 
   targets:
     name: cross-target check (core)
@@ -86,3 +86,34 @@ jobs:
         run: cargo build --release -p nes-headless
       - name: Run mapper test ROMs
         run: ./scripts/run-mapper-test-roms.sh
+
+  desktop-app:
+    name: desktop app (SDL3 + egui, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install SDL3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxss-dev libxtst-dev libxfixes-dev libxinerama-dev libxdamage-dev \
+            libxrender-dev libx11-xcb-dev libxmu-dev libxt-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols \
+            libgl1-mesa-dev libegl1-mesa-dev
+      - name: Clippy (desktop app)
+        run: cargo clippy -p nes-app --all-targets -- -D warnings
+      - name: Test (desktop app)
+        run: cargo test -p nes-app
+      - name: Build release desktop app
+        run: cargo build --release -p nes-app
+      - name: Fetch nestest for smoke test
+        run: ./scripts/fetch-test-roms.sh
+      - name: Smoke test (SDL dummy video/audio)
+        run: |
+          export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+          export NES_APP_DATA_DIR="$(mktemp -d)"
+          ./target/release/nes-app --smoke-frames 120 tests/roms/nestest.nes

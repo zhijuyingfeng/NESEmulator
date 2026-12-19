@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/nes-core",
     "crates/nes-headless",
+    "crates/nes-app",
 ]
 
 [workspace.package]

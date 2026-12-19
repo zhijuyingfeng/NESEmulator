@@ -293,6 +293,26 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - workspace 的 release profile 启用 `lto = "thin"` 与 `codegen-units = 1`。
 - core v0.1 稳定 API 面见上文；`docs/core-v0.1.md` 汇总验收结果与已记录差异。
 
+## 桌面前端（F0，`crates/nes-app`）
+
+- 平台层：`sdl3` 0.23 负责窗口、事件循环、音频、Gamepad、文件对话框；
+  `egui-sdl3` 0.5（egui 0.38）负责 SDL3 事件到 egui 的翻译与 UI 渲染，
+  渲染器按 `GLES3 → GL32 → SDL renderer` 自动回退。应用不依赖 winit/eframe。
+- 模块：`main.rs` 事件循环与参数（`--smoke-frames N` 冒烟、`--help`、`--version`）；
+  `app.rs` 帧节拍（按 `Region::frames_per_second()` 的 wall-clock 累加器）、输入、
+  纹理上传、面板（Game/Video/Controls/Saves/About）、6 个存档槽与设置保存；
+  `audio.rs` SDL3 音频流（单声道→立体声，队列上限 0.35 s，超限清空）；
+  `input.rs` 键盘/Gamepad 映射；`settings.rs` JSON 设置与 `SDL_GetPrefPath` 数据目录。
+- 输入映射：默认键盘 方向键/Z/X/Enter/Tab，默认 Gamepad South/East/Back/Start/D-pad；
+  可在 Controls 页重绑定并恢复默认。
+- 存档：每 ROM 6 个槽，路径 `saves/<ROM FNV-1a 64>-slot<N>.state`，内容为 core v4
+  存档；读档失败不破坏当前运行状态。
+- 快捷键：Ctrl+O 打开、F5/F9 快速存/读档（槽 1）、F11 全屏、Ctrl+R 重置、
+  Ctrl+P 暂停、F1 About。
+- 性能：核心帧耗时在 Game 页与顶栏以 ms/frame 显示；UI 固定 60 Hz 循环，
+  `--smoke-frames` 在 dummy 驱动下用于 CI 冒烟。
+- 限制见 [f0-desktop.md](./f0-desktop.md)。
+
 ## 无头工具
 
 ```bash

@@ -1,0 +1,1015 @@
+//! egui application state: emulator loop, texture upload, menus and settings.
+//!
+//! The SDL3 window/event loop lives in `main.rs`; this module is driven by
+//! `NesApp::frame(ctx)` once per UI frame and by `NesApp::on_event` for each
+//! SDL event.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use egui_sdl3::egui::{self, ColorImage, Context, Key, TextureHandle, TextureOptions};
+use nes_core::{Buttons, Emulator, EmulatorConfig, Frame};
+
+use crate::audio::AudioOutput;
+use crate::input::{GamepadSlot, apply_input};
+use crate::settings::{
+    AppSettings, DataDirs, GameKey, GamepadButtonName, KeyMap, PadButton, RegionSetting,
+    default_gamepad, default_keyboard,
+};
+
+/// Tabs shown in the side panel.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Tab {
+    Game,
+    Video,
+    Controls,
+    Saves,
+    About,
+}
+
+/// An on-screen message (errors, confirmations).
+struct Toast {
+    text: String,
+    until: Instant,
+}
+
+/// Dialog state while picking a new key/gamepad binding.
+#[derive(Copy, Clone, Debug)]
+enum Capture {
+    Key(PadButton),
+    Gamepad(PadButton),
+}
+
+pub struct NesApp {
+    emulator: Option<Emulator>,
+    rom_path: Option<PathBuf>,
+    rom_hash: u64,
+    rom_error: Option<String>,
+    settings: AppSettings,
+    dirs: DataDirs,
+    settings_dirty: bool,
+    settings_error: Option<String>,
+
+    texture: Option<TextureHandle>,
+    audio: Option<AudioOutput>,
+    audio_subsystem: Option<sdl3::AudioSubsystem>,
+    audio_error: Option<String>,
+    audio_scratch: Vec<f32>,
+    gamepad: GamepadSlot,
+    gamepad_subsystem: Option<sdl3::GamepadSubsystem>,
+    gamepad_scan_counter: u32,
+
+    /// Accumulated wall time not yet given to the emulator, for frame pacing.
+    frame_accumulator: f64,
+    last_tick: Instant,
+    /// Measured wall time to run one frame, EMA in milliseconds.
+    frame_ms: f32,
+    /// Emulated frames since the last stats reset.
+    frame_count: u64,
+    fps_window_start: Instant,
+    fps_window_frames: u32,
+    fps: f32,
+
+    paused: bool,
+    tab: Tab,
+    capture: Option<Capture>,
+    capture_armed_at: Option<Instant>,
+    status: Option<Toast>,
+    open_dialog: Option<Receiver<Option<PathBuf>>>,
+    show_about: bool,
+    fullscreen: bool,
+    running: bool,
+    pending_fullscreen: Option<bool>,
+    pending_title: Option<String>,
+}
+
+impl NesApp {
+    pub fn new(settings: AppSettings, dirs: DataDirs, sdl: &sdl3::Sdl) -> Self {
+        let mut settings = settings;
+        settings.clamp();
+        let paused = settings.paused;
+        let fullscreen = settings.fullscreen;
+        let mut app = Self {
+            emulator: None,
+            rom_path: None,
+            rom_hash: 0,
+            rom_error: None,
+            settings,
+            dirs,
+            settings_dirty: false,
+            settings_error: None,
+            texture: None,
+            audio: None,
+            audio_subsystem: None,
+            audio_error: None,
+            audio_scratch: Vec::new(),
+            gamepad: GamepadSlot::new(),
+            gamepad_subsystem: None,
+            gamepad_scan_counter: 0,
+            frame_accumulator: 0.0,
+            last_tick: Instant::now(),
+            frame_ms: 0.0,
+            frame_count: 0,
+            fps_window_start: Instant::now(),
+            fps_window_frames: 0,
+            fps: 0.0,
+            paused,
+            tab: Tab::Game,
+            capture: None,
+            capture_armed_at: None,
+            status: None,
+            open_dialog: None,
+            show_about: false,
+            fullscreen,
+            running: true,
+            pending_fullscreen: None,
+            pending_title: None,
+        };
+        app.attach_sdl(sdl);
+        app
+    }
+
+    /// Initialize SDL3 input/audio subsystems (best effort; the UI still works
+    /// without audio or a gamepad).
+    fn attach_sdl(&mut self, sdl: &sdl3::Sdl) {
+        match sdl.gamepad() {
+            Ok(subsystem) => {
+                self.gamepad_subsystem = Some(subsystem);
+                self.gamepad.refresh(self.gamepad_subsystem.as_ref());
+            }
+            Err(error) => {
+                self.audio_error = Some(format!("gamepad subsystem: {error}"));
+            }
+        }
+        if let Ok(audio) = sdl.audio() {
+            match AudioOutput::open(&audio, self.settings.sample_rate) {
+                Some(output) => self.audio = Some(output),
+                None => self.audio_error = Some("no audio playback device available".to_owned()),
+            }
+            self.audio_subsystem = Some(audio);
+        }
+    }
+
+    /// (Re)open the audio device for the given core sample rate.
+    fn reopen_audio(&mut self, sample_rate: u32) {
+        self.audio = None;
+        let Some(subsystem) = &self.audio_subsystem else {
+            return;
+        };
+        match AudioOutput::open(subsystem, sample_rate) {
+            Some(output) => {
+                self.audio = Some(output);
+                self.audio_error = None;
+            }
+            None => {
+                self.audio_error = Some("no audio playback device available".to_owned());
+            }
+        }
+    }
+
+    fn audio_rate(&self) -> Option<u32> {
+        self.audio.as_ref().map(|audio| audio.sample_rate)
+    }
+
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    pub fn has_rom(&self) -> bool {
+        self.emulator.is_some()
+    }
+
+    pub fn emulated_frames(&self) -> u64 {
+        self.frame_count
+    }
+
+    pub fn texture_ready(&self) -> bool {
+        self.texture.is_some()
+    }
+
+    pub fn audio_samples(&self) -> u64 {
+        self.audio
+            .as_ref()
+            .map(|audio| audio.total_samples())
+            .unwrap_or(0)
+    }
+
+    pub fn rom_error(&self) -> Option<&str> {
+        self.rom_error.as_deref()
+    }
+
+    /// Exercise the save-slot code path (write, reload, verify byte-identical
+    /// state) for the smoke test. Returns a description of the saved size.
+    pub fn smoke_save_load(&mut self, slot: u8) -> Result<usize, String> {
+        if self.emulator.is_none() {
+            return Err("no ROM loaded".into());
+        }
+        let before = self.emulator.as_ref().expect("checked above").save_state();
+        self.save_to_slot(slot);
+        let path = self.dirs.save_path(self.rom_hash, slot);
+        if !path.is_file() {
+            return Err(format!("save slot file missing: {}", path.display()));
+        }
+        self.load_from_slot(slot);
+        let after = self.emulator.as_ref().expect("checked above").save_state();
+        if after != before {
+            return Err("state changed after save/load roundtrip".into());
+        }
+        Ok(before.len())
+    }
+
+    pub fn fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    pub fn take_fullscreen_request(&mut self) -> Option<bool> {
+        self.pending_fullscreen.take()
+    }
+
+    pub fn take_title_request(&mut self) -> Option<String> {
+        self.pending_title.take()
+    }
+
+    /// Handle SDL events that concern window lifetime. Input events are
+    /// translated by `egui-sdl3`; the event pump in `main` drives both.
+    pub fn on_event(&mut self, event: &sdl3::event::Event) {
+        use sdl3::event::{Event, WindowEvent};
+        match event {
+            Event::Quit { .. } => self.running = false,
+            Event::Window {
+                win_event: WindowEvent::CloseRequested,
+                ..
+            } => self.running = false,
+            _ => {}
+        }
+    }
+
+    /// Save settings on shutdown.
+    pub fn shutdown(&mut self) {
+        let _ = self.dirs.ensure();
+        let _ = self.settings.save(&self.dirs.settings_path());
+    }
+
+    /// Open a ROM passed on the command line (or a recent ROM on startup).
+    pub fn open_initial_rom(&mut self, path: &Path) {
+        self.load_rom(path);
+    }
+
+    /// Resume the most recently opened ROM, if it still exists.
+    pub fn open_recent_rom(&mut self) {
+        if let Some(path) = self.settings.recent_rom.clone()
+            && path.is_file()
+        {
+            self.load_rom(&path);
+        }
+    }
+
+    pub fn request_open_dialog(&mut self, ctx: &Context) {
+        let (sender, receiver) = mpsc::channel();
+        self.open_dialog = Some(receiver);
+        let filters = [sdl3::dialog::DialogFileFilter {
+            name: "NES ROMs",
+            pattern: "*.nes;*.NES",
+        }];
+        let result = sdl3::dialog::show_open_file_dialog(
+            &filters,
+            self.dirs.config_dir.to_str(),
+            false,
+            None::<&sdl3::video::Window>,
+            Box::new(move |files, _filter| {
+                let selected = files.ok().and_then(|mut paths| paths.drain(..).next());
+                let _ = sender.send(selected);
+            }),
+        );
+        if let Err(error) = result {
+            self.open_dialog = None;
+            self.set_status(&format!("file dialog unavailable: {error}"));
+        }
+        ctx.request_repaint();
+    }
+
+    fn set_status(&mut self, text: &str) {
+        self.status = Some(Toast {
+            text: text.to_owned(),
+            until: Instant::now() + Duration::from_secs(6),
+        });
+    }
+
+    fn load_rom(&mut self, path: &Path) {
+        let rom = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.rom_error = Some(format!("{}: {error}", path.display()));
+                return;
+            }
+        };
+        // Match the core's sample rate to the device's actual rate so the
+        // SDL audio stream needs no resampling.
+        let config = EmulatorConfig {
+            region: self.settings.region.to_region(),
+            sample_rate: self.audio_rate().unwrap_or(self.settings.sample_rate),
+        };
+        match Emulator::new(&rom, config) {
+            Ok(emulator) => {
+                self.rom_hash = crate::settings::rom_hash(&rom);
+                self.emulator = Some(emulator);
+                self.rom_path = Some(path.to_path_buf());
+                self.rom_error = None;
+                self.settings.recent_rom = Some(path.to_path_buf());
+                self.settings_dirty = true;
+                self.paused = self.settings.paused;
+                self.frame_accumulator = 0.0;
+                self.frame_count = 0;
+                self.fps_window_start = Instant::now();
+                self.fps_window_frames = 0;
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("ROM");
+                self.pending_title = Some(format!("NES Emulator - {name}"));
+                self.set_status(&format!("loaded {}", path.display()));
+            }
+            Err(error) => {
+                self.rom_error = Some(format!("{}: {error}", path.display()));
+            }
+        }
+    }
+
+    fn restart_for_settings(&mut self) {
+        let Some(path) = self.rom_path.clone() else {
+            return;
+        };
+        self.load_rom(&path);
+    }
+
+    fn reset(&mut self) {
+        if let Some(emulator) = &mut self.emulator {
+            emulator.reset();
+            self.set_status("reset");
+        }
+    }
+
+    fn step_frame(&mut self, ctx: &Context) {
+        if self.emulator.is_none() {
+            return;
+        }
+        let capture = self.capture.is_some();
+        let volume = self.settings.volume;
+        let started = Instant::now();
+        let image;
+        {
+            let emulator = self.emulator.as_mut().expect("checked above");
+            if capture {
+                emulator.set_buttons(0, Buttons::empty());
+            } else {
+                apply_input(emulator, ctx, &self.settings.keys, &self.gamepad);
+            }
+            let frame = emulator.run_frame();
+            image =
+                ColorImage::from_rgba_unmultiplied([Frame::WIDTH, Frame::HEIGHT], frame.pixels());
+            if let Some(audio) = &mut self.audio {
+                audio.drain_from(emulator, &mut self.audio_scratch, volume);
+            }
+        }
+        let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+        self.frame_ms = if self.frame_ms <= 0.0 {
+            elapsed_ms
+        } else {
+            self.frame_ms * 0.9 + elapsed_ms * 0.1
+        };
+        self.frame_count += 1;
+        self.fps_window_frames += 1;
+        self.upload_frame(ctx, image);
+    }
+
+    fn upload_frame(&mut self, ctx: &Context, image: ColorImage) {
+        match &mut self.texture {
+            Some(texture) => texture.set(image, TextureOptions::NEAREST),
+            None => {
+                self.texture = Some(ctx.load_texture("nes-frame", image, TextureOptions::NEAREST));
+            }
+        }
+    }
+
+    fn frame_rate(&self) -> f64 {
+        self.settings.region.to_region().frames_per_second()
+    }
+
+    fn step_while_paused(&mut self, ctx: &Context) {
+        if self.paused {
+            self.frame_accumulator = 0.0;
+            self.last_tick = Instant::now();
+            return;
+        }
+        let now = Instant::now();
+        let dt = (now - self.last_tick).as_secs_f64();
+        self.last_tick = now;
+        // Clamp large pauses (window dragged, debugger) so we don't fast-forward.
+        self.frame_accumulator = (self.frame_accumulator + dt.min(0.25)).min(0.25);
+        let frame_seconds = 1.0 / self.frame_rate();
+        let mut frames = 0u32;
+        while self.frame_accumulator >= frame_seconds && frames < 4 {
+            self.frame_accumulator -= frame_seconds;
+            self.step_frame(ctx);
+            frames += 1;
+        }
+    }
+
+    fn save_to_slot(&mut self, slot: u8) {
+        let Some(emulator) = &self.emulator else {
+            self.set_status("no ROM loaded");
+            return;
+        };
+        let path = self.dirs.save_path(self.rom_hash, slot);
+        let bytes = emulator.save_state();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&path, &bytes) {
+            Ok(()) => self.set_status(&format!("saved slot {slot} ({} bytes)", bytes.len())),
+            Err(error) => self.set_status(&format!("save failed: {error}")),
+        }
+    }
+
+    fn load_from_slot(&mut self, slot: u8) {
+        let path = self.dirs.save_path(self.rom_hash, slot);
+        if self.emulator.is_none() {
+            self.set_status("no ROM loaded");
+            return;
+        }
+        let result = match std::fs::read(&path) {
+            Ok(bytes) => self
+                .emulator
+                .as_mut()
+                .expect("checked above")
+                .load_state(&bytes)
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        match result {
+            Ok(()) => {
+                let config = *self.emulator.as_ref().expect("checked above").config();
+                self.settings.region = RegionSetting::from_region(config.region);
+                self.settings_dirty = true;
+                if self
+                    .audio_rate()
+                    .is_some_and(|rate| rate != config.sample_rate)
+                {
+                    self.reopen_audio(config.sample_rate);
+                }
+                self.set_status(&format!("loaded slot {slot}"));
+            }
+            Err(error) => self.set_status(&format!("load failed: {error}")),
+        }
+    }
+
+    fn save_slot_occupied(&self, slot: u8) -> bool {
+        self.dirs.save_path(self.rom_hash, slot).is_file()
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &Context) {
+        if self.capture.is_some() {
+            // While capturing a binding, keys belong to the binding UI.
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::O)) {
+            self.request_open_dialog(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
+            self.fullscreen = !self.fullscreen;
+            self.settings.fullscreen = self.fullscreen;
+            self.settings_dirty = true;
+            self.pending_fullscreen = Some(self.fullscreen);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5)) {
+            self.save_to_slot(0);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F9)) {
+            self.load_from_slot(0);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::R)) {
+            self.reset();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::P)) {
+            self.paused = !self.paused;
+            self.settings.paused = self.paused;
+            self.settings_dirty = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F1)) {
+            self.show_about = !self.show_about;
+        }
+    }
+
+    fn poll_open_dialog(&mut self) {
+        if let Some(receiver) = &self.open_dialog
+            && let Ok(maybe_path) = receiver.try_recv()
+        {
+            self.open_dialog = None;
+            if let Some(path) = maybe_path {
+                self.load_rom(&path);
+            }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            self.load_rom(&path);
+        }
+    }
+
+    fn handle_capture(&mut self, ctx: &Context) {
+        let Some(capture) = self.capture else {
+            return;
+        };
+        // Avoid instantly binding the click's own gamepad button: require a
+        // short settle window after opening capture.
+        let armed = self
+            .capture_armed_at
+            .map(|at| at.elapsed() >= Duration::from_millis(200))
+            .unwrap_or(false);
+        match capture {
+            Capture::Key(button) => {
+                let captured = ctx.input(|i| {
+                    i.events.iter().find_map(|event| match event {
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } => Some(*key),
+                        _ => None,
+                    })
+                });
+                if let Some(key) = captured {
+                    if matches!(key, Key::Escape) {
+                        self.capture = None;
+                        return;
+                    }
+                    if let Some(game_key) = game_key_from_egui(key) {
+                        if let Some(binding) = self
+                            .settings
+                            .keys
+                            .keyboard
+                            .iter_mut()
+                            .find(|binding| binding.button == button)
+                        {
+                            binding.key = game_key;
+                        } else {
+                            self.settings
+                                .keys
+                                .keyboard
+                                .push(crate::settings::KeyBinding {
+                                    key: game_key,
+                                    button,
+                                });
+                        }
+                        self.settings_dirty = true;
+                        self.capture = None;
+                        self.set_status(&format!("bound {} to {}", button.name(), game_key.name()));
+                    }
+                }
+            }
+            Capture::Gamepad(button) => {
+                if !armed {
+                    return;
+                }
+                if let Some(gamepad) = &self.gamepad.gamepad
+                    && let Some(found) = GamepadButtonName::ALL
+                        .iter()
+                        .find(|&&candidate| gamepad.button(candidate.sdl()))
+                {
+                    if let Some(entry) = self
+                        .settings
+                        .keys
+                        .gamepad
+                        .iter_mut()
+                        .find(|(b, _)| *b == button)
+                    {
+                        entry.1 = *found;
+                    }
+                    self.settings_dirty = true;
+                    self.capture = None;
+                    self.set_status(&format!("bound {} to {}", button.name(), found.name()));
+                    return;
+                }
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.capture = None;
+                }
+            }
+        }
+    }
+
+    /// One UI frame: input, emulation, texture upload, panels and persistence.
+    pub fn frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
+        self.poll_open_dialog();
+        self.handle_dropped_files(ctx);
+        self.handle_shortcuts(ctx);
+        self.handle_capture(ctx);
+
+        // Refresh gamepad availability roughly once a second.
+        self.gamepad_scan_counter = self.gamepad_scan_counter.wrapping_add(1);
+        if self.gamepad_scan_counter.is_multiple_of(60) {
+            self.gamepad.refresh(self.gamepad_subsystem.as_ref());
+        }
+
+        // Frame pacing: step the emulator according to elapsed wall time.
+        self.step_while_paused(ctx);
+
+        // FPS measurement over a 1-second window.
+        let elapsed = self.fps_window_start.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            self.fps = self.fps_window_frames as f32 / elapsed.as_secs_f32();
+            self.fps_window_start = Instant::now();
+            self.fps_window_frames = 0;
+        }
+
+        self.top_bar(ui);
+        self.side_panel(ui);
+        self.central_panel(ui);
+        self.about_window(ctx);
+        self.toast(ctx);
+
+        // Keyboard input belongs to the game, not to the UI: surrender widget
+        // focus after drawing so Enter/Space don't re-activate a clicked button.
+        if self.capture.is_none() {
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+        }
+
+        if self.settings_dirty {
+            self.settings_dirty = false;
+            if let Err(error) = self.dirs.ensure() {
+                self.settings_error = Some(format!("{error}"));
+            } else if let Err(error) = self.settings.save(&self.dirs.settings_path()) {
+                self.settings_error = Some(format!("save settings: {error}"));
+            }
+        }
+    }
+}
+
+fn game_key_from_egui(key: Key) -> Option<GameKey> {
+    GameKey::ALL
+        .iter()
+        .copied()
+        .find(|candidate| candidate.to_egui() == key)
+}
+
+impl NesApp {
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Open ROM...").clicked() {
+                    self.request_open_dialog(&ctx);
+                }
+                let has_rom = self.emulator.is_some();
+                let label = if self.paused { "Resume" } else { "Pause" };
+                if ui.add_enabled(has_rom, egui::Button::new(label)).clicked() {
+                    self.paused = !self.paused;
+                    self.settings.paused = self.paused;
+                    self.settings_dirty = true;
+                }
+                if ui
+                    .add_enabled(has_rom, egui::Button::new("Reset"))
+                    .clicked()
+                {
+                    self.reset();
+                }
+                if ui.add_enabled(has_rom, egui::Button::new("Save")).clicked() {
+                    self.save_to_slot(0);
+                }
+                if ui.add_enabled(has_rom, egui::Button::new("Load")).clicked() {
+                    self.load_from_slot(0);
+                }
+                if ui.button("Fullscreen").clicked() {
+                    self.fullscreen = !self.fullscreen;
+                    self.settings.fullscreen = self.fullscreen;
+                    self.settings_dirty = true;
+                    self.pending_fullscreen = Some(self.fullscreen);
+                }
+                ui.separator();
+                ui.label(format!(
+                    "{:.1} fps | {:.2} ms/frame",
+                    self.fps, self.frame_ms
+                ));
+                if self.paused {
+                    ui.colored_label(egui::Color32::YELLOW, "PAUSED");
+                }
+            });
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("side").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (tab, name) in [
+                    (Tab::Game, "Game"),
+                    (Tab::Video, "Video"),
+                    (Tab::Controls, "Controls"),
+                    (Tab::Saves, "Saves"),
+                    (Tab::About, "About"),
+                ] {
+                    if ui.selectable_label(self.tab == tab, name).clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+            ui.separator();
+            match self.tab {
+                Tab::Game => self.game_tab(ui),
+                Tab::Video => self.video_tab(ui),
+                Tab::Controls => self.controls_tab(ui),
+                Tab::Saves => self.saves_tab(ui),
+                Tab::About => self.about_tab(ui),
+            }
+        });
+    }
+
+    fn game_tab(&mut self, ui: &mut egui::Ui) {
+        match &self.rom_path {
+            Some(path) => {
+                ui.label(format!("ROM: {}", path.display()));
+            }
+            None => {
+                ui.label("No ROM loaded. Use Open ROM, drag a .nes file here, or pass a path on the command line.");
+            }
+        }
+        if let Some(error) = &self.rom_error {
+            ui.colored_label(egui::Color32::RED, error);
+        }
+        if let Some(emulator) = &self.emulator {
+            let header = emulator.cartridge().header().clone();
+            ui.group(|ui| {
+                ui.label(format!("Mapper {}", header.mapper));
+                ui.label(format!("Format: {}", header.format));
+                ui.label(format!(
+                    "PRG {:.1} KiB / CHR {:.1} KiB ({})",
+                    header.prg_rom_size as f32 / 1024.0,
+                    header.chr_rom_size as f32 / 1024.0,
+                    if header.chr_rom_size == 0 {
+                        "RAM"
+                    } else {
+                        "ROM"
+                    },
+                ));
+                ui.label(format!("Mirroring: {}", header.mirroring));
+                if header.battery {
+                    ui.label("Battery-backed RAM");
+                }
+            });
+            ui.label(format!("Frames: {}", self.frame_count));
+            ui.label(format!("CPU cycles: {}", emulator.cpu().cycles()));
+        }
+        if let Some(error) = &self.audio_error {
+            ui.label(format!("Audio: {error}"));
+        } else if self.audio.is_some() {
+            ui.label("Audio: active");
+        }
+    }
+
+    fn video_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label("Region timing (requires reload)");
+        let before = self.settings.region;
+        for region in RegionSetting::ALL {
+            ui.radio_value(&mut self.settings.region, region, region.name());
+        }
+        if self.settings.region != before {
+            self.settings_dirty = true;
+            self.restart_for_settings();
+        }
+        ui.separator();
+        ui.label("Scaling");
+        if ui
+            .checkbox(
+                &mut self.settings.integer_scale,
+                "Integer scaling (nearest neighbour)",
+            )
+            .changed()
+        {
+            self.settings_dirty = true;
+        }
+        ui.separator();
+        ui.label("Audio");
+        let volume_before = self.settings.volume;
+        ui.add(
+            egui::Slider::new(&mut self.settings.volume, 0.0..=1.0)
+                .text("Volume")
+                .show_value(true),
+        );
+        if (self.settings.volume - volume_before).abs() > f32::EPSILON {
+            self.settings_dirty = true;
+        }
+        ui.separator();
+        ui.label("Display");
+        if ui.checkbox(&mut self.fullscreen, "Fullscreen").changed() {
+            self.settings.fullscreen = self.fullscreen;
+            self.settings_dirty = true;
+            self.pending_fullscreen = Some(self.fullscreen);
+        }
+    }
+
+    fn controls_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label("Keyboard");
+        egui::Grid::new("keyboard-bindings")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for button in PadButton::ALL {
+                    let key = self
+                        .settings
+                        .keys
+                        .keyboard
+                        .iter()
+                        .find(|binding| binding.button == button)
+                        .map(|binding| binding.key);
+                    let capture = matches!(self.capture, Some(Capture::Key(b)) if b == button);
+                    let label = if capture {
+                        "press a key...".to_owned()
+                    } else {
+                        key.map(|key| key.name()).unwrap_or("unbound").to_owned()
+                    };
+                    if ui.button(label).clicked() {
+                        if capture {
+                            self.capture = None;
+                        } else {
+                            self.capture = Some(Capture::Key(button));
+                            self.capture_armed_at = Some(Instant::now());
+                        }
+                    }
+                    ui.label(button.name());
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+        ui.label("Gamepad");
+        if let Some(name) = self.gamepad.name() {
+            ui.label(format!("Device: {name}"));
+        } else {
+            ui.label("No gamepad connected");
+        }
+        egui::Grid::new("gamepad-bindings")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for button in PadButton::ALL {
+                    let physical = self
+                        .settings
+                        .keys
+                        .gamepad
+                        .iter()
+                        .find(|(b, _)| *b == button)
+                        .map(|(_, physical)| *physical);
+                    let capture = matches!(self.capture, Some(Capture::Gamepad(b)) if b == button);
+                    let label = if capture {
+                        "press a button...".to_owned()
+                    } else {
+                        physical
+                            .map(|physical| physical.name())
+                            .unwrap_or("unbound")
+                            .to_owned()
+                    };
+                    if ui.button(label).clicked() {
+                        if capture {
+                            self.capture = None;
+                        } else {
+                            self.capture = Some(Capture::Gamepad(button));
+                            self.capture_armed_at = Some(Instant::now());
+                        }
+                    }
+                    ui.label(button.name());
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+        if ui.button("Restore defaults").clicked() {
+            self.settings.keys = KeyMap {
+                keyboard: default_keyboard(),
+                gamepad: PadButton::ALL
+                    .iter()
+                    .map(|&button| {
+                        let physical = default_gamepad()
+                            .iter()
+                            .find(|(_, mapped)| *mapped == button)
+                            .map(|(physical, _)| *physical)
+                            .unwrap_or(GamepadButtonName::South);
+                        (button, physical)
+                    })
+                    .collect(),
+            };
+            self.settings_dirty = true;
+            self.capture = None;
+        }
+        if let Some(capture) = self.capture {
+            let msg = match capture {
+                Capture::Key(_) => "Press a key to bind (Escape cancels)",
+                Capture::Gamepad(_) => "Press a gamepad button to bind (Escape cancels)",
+            };
+            ui.colored_label(egui::Color32::YELLOW, msg);
+        }
+    }
+
+    fn saves_tab(&mut self, ui: &mut egui::Ui) {
+        if self.emulator.is_none() {
+            ui.label("Load a ROM to manage save slots.");
+            return;
+        }
+        ui.label(format!("Save directory: {}", self.dirs.save_dir.display()));
+        egui::Grid::new("save-slots").num_columns(3).show(ui, |ui| {
+            for slot in 0..6u8 {
+                let occupied = self.save_slot_occupied(slot);
+                if ui
+                    .add_enabled(occupied, egui::Button::new("Load"))
+                    .clicked()
+                {
+                    self.load_from_slot(slot);
+                }
+                if ui.button("Save").clicked() {
+                    self.save_to_slot(slot);
+                }
+                ui.label(format!(
+                    "Slot {}{}",
+                    slot + 1,
+                    if occupied { "" } else { " (empty)" }
+                ));
+                ui.end_row();
+            }
+        });
+        if let Some(error) = &self.settings_error {
+            ui.colored_label(egui::Color32::RED, error);
+        }
+    }
+
+    fn about_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("NES Emulator {}", nes_core::VERSION));
+        ui.label("Core v0.1 (C0-C5).");
+        ui.label("Controls: Z=A, X=B, Enter=Start, Tab=Select, arrows=D-pad.");
+        ui.label("Shortcuts: Ctrl+O open, F5 quick save, F9 quick load, F11 fullscreen,");
+        ui.label("Ctrl+R reset, Ctrl+P pause, F1 about.");
+    }
+
+    fn about_window(&mut self, ctx: &Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("About")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(format!("NES Emulator {}", nes_core::VERSION));
+                ui.label("SDL3 + egui desktop frontend (F0).");
+            });
+        self.show_about = open;
+    }
+
+    fn central_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.emulator.is_none() {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Open a ROM to start (Ctrl+O, drag and drop, or a path argument)");
+                });
+                return;
+            }
+            let Some(texture) = &self.texture else {
+                return;
+            };
+            let avail = ui.available_size();
+            let (w, h) = (Frame::WIDTH as f32, Frame::HEIGHT as f32);
+            let scale = if self.settings.integer_scale {
+                ((avail.x / w).min(avail.y / h)).floor().max(1.0)
+            } else {
+                (avail.x / w).min(avail.y / h).max(0.25)
+            };
+            let size = egui::vec2(w * scale, h * scale);
+            ui.add(egui::Image::new((texture.id(), size)));
+        });
+    }
+
+    fn toast(&mut self, ctx: &Context) {
+        let expired = self
+            .status
+            .as_ref()
+            .is_some_and(|toast| Instant::now() >= toast.until);
+        if expired {
+            self.status = None;
+        }
+        if let Some(toast) = &self.status {
+            egui::Area::new(egui::Id::unique("toast"))
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label(&toast.text);
+                    });
+                });
+        }
+    }
+}

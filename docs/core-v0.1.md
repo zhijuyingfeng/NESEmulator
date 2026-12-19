@@ -8,7 +8,7 @@
 
 ## 自动化门禁
 
-- `cargo test --workspace`：138 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
+- `cargo test --workspace`：138 个 core 单元测试 + 6 个无头 CLI 集成测试通过；`cargo test -p nes-app`：11 个前端单元测试通过。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - `nes-headless --nestest`：`nestest: 8991 instructions matched`。
 - 外部 ROM CI 子集：

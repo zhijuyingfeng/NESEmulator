@@ -41,6 +41,25 @@ enum Capture {
     Gamepad(PadButton),
 }
 
+/// Native open-file dialog filters.
+///
+/// SDL3 accepts a single `*` per pattern and only `[A-Za-z0-9_.-]`; patterns
+/// like `"*.nes;*.NES"` are rejected by `SDL_ShowOpenFileDialog`. Matching is
+/// case-insensitive on macOS/Windows; the "All files" entry covers uppercase
+/// extensions on case-sensitive filesystems.
+fn rom_filters() -> [sdl3::dialog::DialogFileFilter<'static>; 2] {
+    [
+        sdl3::dialog::DialogFileFilter {
+            name: "NES ROMs",
+            pattern: "*.nes",
+        },
+        sdl3::dialog::DialogFileFilter {
+            name: "All files",
+            pattern: "*",
+        },
+    ]
+}
+
 pub struct NesApp {
     emulator: Option<Emulator>,
     rom_path: Option<PathBuf>,
@@ -288,10 +307,7 @@ impl NesApp {
         }
         let (sender, receiver) = mpsc::channel();
         self.open_dialog = Some(receiver);
-        let filters = [sdl3::dialog::DialogFileFilter {
-            name: "NES ROMs",
-            pattern: "*.nes;*.NES",
-        }];
+        let filters = rom_filters();
         let result = sdl3::dialog::show_open_file_dialog(
             &filters,
             self.dirs.config_dir.to_str(),
@@ -1091,5 +1107,30 @@ impl NesApp {
                     });
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_filters_use_sdl_compatible_patterns() {
+        for filter in rom_filters() {
+            assert!(
+                filter.pattern.matches('*').count() <= 1,
+                "pattern must contain at most one '*': {}",
+                filter.pattern
+            );
+            assert!(
+                filter
+                    .pattern
+                    .chars()
+                    .all(|c| c == '*' || c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
+                "invalid SDL dialog pattern character: {}",
+                filter.pattern
+            );
+        }
+        assert_eq!(rom_filters()[0].pattern, "*.nes");
     }
 }

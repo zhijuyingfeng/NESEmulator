@@ -146,10 +146,9 @@ git tag v0.1.0 && git push origin v0.1.0
   通过、dmg 可挂载、应用可启动并运行 smoke、Finder 打开 `.nes` 触发
   `SDL_EVENT_DROP_FILE` 并加载 ROM；未签名/未公证路径的 Gatekeeper 行为仍需
   按下面的手动清单确认。
-- tag `v*` 的 release 流程已通过 `v0.1.0` 实际验证：Release 页面包含
-  `nes-app_0.1.0_amd64.deb`、`NES-Emulator-0.1.0-x86_64.AppImage`、
-  `NES-Emulator-0.1.0-windows-x64.zip`、`...-setup.exe`、
-  `NES-Emulator-0.1.0-macos-arm64.zip`、`...-arm64.dmg` 与 `SHA256SUMS`。
+- tag `v*` 的 release 流程已实际验证（v0.1.0/v0.1.1）：Release 页面包含
+  `nes-app_<version>_amd64.deb`、`NES-Emulator-<version>-x86_64.AppImage`、
+  Windows zip/安装器、macOS zip/dmg 与 `SHA256SUMS`。
 
 需要真机手动验收（尤其 macOS）：
 

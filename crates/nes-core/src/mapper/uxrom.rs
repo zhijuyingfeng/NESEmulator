@@ -67,7 +67,10 @@ impl Mapper for UxRom {
         vec![self.bank]
     }
 
-    fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    fn load_state(&mut self, version: u8, bytes: &[u8]) -> Result<(), StateError> {
+        if version != self.state_version() {
+            return Err(StateError::UnsupportedVersion(u32::from(version)));
+        }
         if bytes.len() != 1 {
             return Err(StateError::InvalidFormat);
         }
@@ -116,8 +119,16 @@ mod tests {
         let saved = mapper.save_state();
         mapper.reset();
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));
-        mapper.load_state(&saved).unwrap();
+        let version = mapper.state_version();
+        mapper.load_state(version, &saved).unwrap();
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(2));
-        assert_eq!(mapper.load_state(&[]), Err(StateError::InvalidFormat));
+        assert_eq!(
+            mapper.load_state(version, &[]),
+            Err(StateError::InvalidFormat)
+        );
+        assert_eq!(
+            mapper.load_state(version + 1, &saved),
+            Err(StateError::UnsupportedVersion(u32::from(version + 1)))
+        );
     }
 }

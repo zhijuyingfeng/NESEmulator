@@ -288,7 +288,10 @@ impl Mapper for Mmc3 {
         out
     }
 
-    fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    fn load_state(&mut self, version: u8, bytes: &[u8]) -> Result<(), StateError> {
+        if version != self.state_version() {
+            return Err(StateError::UnsupportedVersion(u32::from(version)));
+        }
         if bytes.len() != 34 {
             return Err(StateError::InvalidFormat);
         }
@@ -463,9 +466,13 @@ mod tests {
 
         let saved = mapper.save_state();
         mapper.reset();
-        mapper.load_state(&saved).unwrap();
+        let version = mapper.state_version();
+        mapper.load_state(version, &saved).unwrap();
         assert_eq!(mapper.mirroring(), Mirroring::Horizontal);
         assert_eq!(mapper.irq_counter, 5);
-        assert_eq!(mapper.load_state(&[0; 33]), Err(StateError::InvalidFormat));
+        assert_eq!(
+            mapper.load_state(version, &[0; 33]),
+            Err(StateError::InvalidFormat)
+        );
     }
 }

@@ -37,6 +37,16 @@ impl Frame {
     pub fn pixels_mut(&mut self) -> &mut [u8] {
         &mut self.pixels
     }
+
+    pub(crate) fn from_pixels(pixels: Vec<u8>) -> Self {
+        Self { pixels }
+    }
+}
+
+impl From<crate::state::legacy_v3::Frame> for Frame {
+    fn from(value: crate::state::legacy_v3::Frame) -> Self {
+        Self::from_pixels(value.pixels)
+    }
 }
 
 impl Default for Frame {

@@ -12,7 +12,7 @@
 
 | 层 | 选型 | 理由 |
 |---|---|---|
-| 模拟器核心 | 纯 Rust 库 crate（`nes-core`），可 `no_std + alloc` | 安全、无 GC、确定性、便于单元测试；可被任意前端/平台复用 |
+| 模拟器核心 | 纯 Rust 库 crate（`nes-core`），当前使用 `std`，依赖 `serde`/`postcard` | 安全、无 GC、确定性、便于单元测试；可被任意前端/平台复用（`no_std + alloc` 仍是后续可选项） |
 | 平台层 | SDL3（Rust `sdl3` crate） | 同一套窗口/输入/音频/手柄/触摸代码覆盖 Win/macOS/Linux/Android/iOS/Web(Emscripten)，**并且 SDL3 上游已正式支持 HarmonyOS/OpenHarmony** |
 | UI | egui（`egui-sdl3`，glow 后端） | 纯 Rust、即时模式、支持触屏、Web 也可用；未来做 CRT shader 时再换成 SDL3 GPU / wgpu 渲染 |
 | Web | Rust → `wasm32-unknown-emscripten` + SDL3 Emscripten 端口 | 复用同一份 SDL3 应用代码；如果 Emscripten 集成受阻，可退化为 `wasm32-unknown-unknown` + wasm-bindgen + web-sys 的薄 Web 壳（核心不变） |
@@ -172,7 +172,7 @@ GitHub Actions（或自建）矩阵：
 | Web 性能与体积 | 体验/加载慢 | 核心无 `std` 依赖、LTO + `wasm-opt`；单线程 wasm 已足够 NES；Emscripten 集成不顺时切 wasm-bindgen 薄壳 |
 | 准确度实现拖垮进度 | 长期做不完 | 明确准确度目标（建议先对标“能正常跑大多数商业游戏 + 通过 nestest/blargg”），用测试 ROM 做门槛；Mapper 按优先级增量做 |
 | ROM/版权 | 上架风险 | 不内置任何 ROM；只提供导入；文档与商店描述强调用户自备合法 ROM |
-| Rust 版本迭代/OHOS 目标回归 | 构建中断 | 用 `rust-toolchain.toml` 锁版本；CI 中加 OHOS target 编译检查 |
+| Rust 版本迭代/OHOS 目标回归 | 构建中断 | 在 `Cargo.toml` 固定 `rust-version = "1.85"`；CI 使用 stable 并加 OHOS target 编译检查（尚未引入 `rust-toolchain.toml`） |
 
 ---
 

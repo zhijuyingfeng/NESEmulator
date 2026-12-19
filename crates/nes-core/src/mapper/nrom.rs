@@ -38,7 +38,7 @@ impl Mapper for Nrom {
             let offset = usize::from(addr.get() - 0x6000);
             ram[wrap_index(offset, ram.len())] = value;
         }
-        // NROM has no mapper registers. Trainer mapping is added later.
+        // NROM has no mapper registers; the trainer is loaded by the cartridge.
     }
 
     fn ppu_read(&mut self, addr: PpuAddr, cart: &mut Cartridge) -> u8 {

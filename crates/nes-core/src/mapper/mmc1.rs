@@ -189,7 +189,10 @@ impl Mapper for Mmc1 {
         ]
     }
 
-    fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    fn load_state(&mut self, version: u8, bytes: &[u8]) -> Result<(), StateError> {
+        if version != self.state_version() {
+            return Err(StateError::UnsupportedVersion(u32::from(version)));
+        }
         if bytes.len() != 6 {
             return Err(StateError::InvalidFormat);
         }
@@ -304,12 +307,19 @@ mod tests {
         let saved = mapper.save_state();
         mapper.reset();
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));
-        mapper.load_state(&saved).unwrap();
+        let version = mapper.state_version();
+        mapper.load_state(version, &saved).unwrap();
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(3));
-        assert_eq!(mapper.load_state(&[0; 5]), Err(StateError::InvalidFormat));
+        assert_eq!(
+            mapper.load_state(version, &[0; 5]),
+            Err(StateError::InvalidFormat)
+        );
         let mut invalid = saved.clone();
         invalid[5] = 5;
-        assert_eq!(mapper.load_state(&invalid), Err(StateError::Corrupt));
+        assert_eq!(
+            mapper.load_state(version, &invalid),
+            Err(StateError::Corrupt)
+        );
     }
 
     #[test]

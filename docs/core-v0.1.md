@@ -8,7 +8,7 @@
 
 ## 自动化门禁
 
-- `cargo test --workspace`：127 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
+- `cargo test --workspace`：133 个 core 单元测试 + 6 个无头 CLI 集成测试通过。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - `nes-headless --nestest`：`nestest: 8991 instructions matched`。
 - 外部 ROM CI 子集：
@@ -17,9 +17,11 @@
   - `mapper-rom-tests`：8 个 MMC1/CNROM/MMC3 测试 ROM 通过（含 `$6001/$6002` 签名
     检查，避免 `$6000` 默认值假通过）。
 - 存档测试：完整 `save → load → 继续运行` 的帧哈希、音频采样和 CPU cycle 与直接
-  继续运行一致；mapper、PPU、APU、控制器、PRG RAM、CHR 内存和配置都被恢复。
-- 存档版本测试：v1（无配置）→ v3 迁移通过；错误 magic、未知版本、截断 payload、
-  不同 PRG ROM/指纹均返回错误；随机字节模糊测试不 panic。
+  继续运行一致；mapper、PPU、APU、控制器、PRG RAM、CHR RAM 和配置都被恢复。
+- 存档版本测试：v3→v4 迁移用旧版核心实际生成的 fixture 验证（帧/音频哈希与旧版
+  继续运行一致）；v1/v2 返回 `UnsupportedVersion`；未知块跳过，缺失/重复/截断块、
+  错误 mapper kind/版本、错误 PRG ROM/指纹均返回错误且不修改当前机器；随机字节
+  模糊测试不 panic。
 - 区域测试：NTSC/PAL/Dendy 时钟常量、PPU/CPU dot 比例、scanline 数和 odd-frame
   skip 数据；PAL 分数 dot 调度与更长帧通过单元测试。
 - 确定性测试：相同输入的两个 emulator 在帧哈希、音频和 CPU cycle 上完全一致。
@@ -103,21 +105,25 @@
 | `apu_test` 单项（MMC1） | 部分通过 | 见表 |
 | UxROM | 单元测试通过 | 未找到合适的独立第三方 ROM |
 
-## 存档格式与迁移
+## 存档格式与迁移（v4）
 
-- magic `NSSV` + little-endian version；当前 version 3；payload 为 postcard 编码。
-  payload 含 `EmulatorConfig`、CPU、BusState（RAM、手柄、open bus、PPU、APU、
-  mapper 状态、PRG RAM、CHR 内存、PPU/CPU 时钟比例与累加器、mapper 编号和 PRG ROM
-  指纹，身份指纹覆盖 header 中影响运行时行为的 mirroring/four-screen/CHR RAM/
-  大小等字段、PRG ROM、CHR ROM 和 trainer）。
-- mapper 状态来自 `Mapper::save_state/load_state`；PPU 的绝对 cycle 与 MMC3 的
-  A12/IRQ 时间戳一起存储，恢复后时序一致。
-- v1 迁移：v1 是保留的兼容布局（没有 `EmulatorConfig`；C0–C4 未发出过该格式），
-  用目标 emulator 当前配置补齐并校验 Region/采样率/PPU 几何一致；v3 直接恢复
-  保存配置。
-- 校验：PRG/CHR 长度、mapper 编号、cartridge 身份指纹、PPU/APU 状态有效性、
+- 信封 `NSSV` + version 4，之后是分块 `[id][version][len u32 LE][payload]`：
+  config、CPU、BusCore、PPU、APU、mapper（kind + 版本化字节）、PRG RAM、CHR RAM。
+  未知块跳过；已知块版本不支持返回 `UnsupportedVersion`。
+- 不存 framebuffer（245,760 字节）和不可变 CHR ROM；CHR ROM 通过缓存的 cartridge
+  身份指纹校验（header 运行时字段、PRG ROM、CHR ROM、trainer）。`save_state_into`
+  复用调用方缓冲区。
+- mapper 状态按 mapper 版本化（`state_version()` + `load_state(version, bytes)`）；
+  PPU 的绝对 cycle 与 MMC3 的 A12/IRQ 时间戳一起存储，恢复后时序一致。
+- v3（core v0.1，`132ea14` 及之前）迁移：使用冻结的 `state::legacy_v3` 独立结构体
+  解码；仓库 fixture `crates/nes-core/tests/fixtures/state_v3.rle` 由旧版核心实际
+  生成，迁移后继续运行 30 帧的帧哈希/音频哈希/CPU cycle 与旧版记录一致。
+  v1/v2 是未发布开发格式，返回 `UnsupportedVersion`。
+- 校验：RAM/PRG RAM/CHR 长度、mapper kind、cartridge 指纹、PPU/APU 状态有效性、
   Region/采样率/PPU 几何；mapper 状态先在新建 mapper 上验证成功后才替换 live
   state。
+- 实测（Pi 4，nestest）：v3 状态 300,505 字节、保存 1.85 ms、读取 1.06 ms；v4
+  46,588 字节（-84%）、保存 0.117 ms、读取 0.112 ms。
 
 ## 10 分钟无头运行
 
@@ -143,3 +149,16 @@
 
 core v0.1 API（`Emulator`、`EmulatorConfig`、`Region`、`Buttons`、`Frame` 等）
 在本阶段冻结；后续功能通过新 API 或版本化状态格式扩展。
+
+## 稳定 API 面（core v0.1）
+
+- 只有 crate 根导出是 semver 稳定面：`Emulator`、`EmulatorConfig`、`Region`、
+  `Buttons`、`Frame`、`CpuAddr`、`PpuAddr`、`Cartridge`、`Header`、
+  `HeaderFormat`、`Mirroring`、`RomError`、`StateError`、`VERSION`。
+- `cpu`/`ppu`/`apu`/`bus`/`mapper`/`state` 模块为私有；调试与测试通过
+  `Emulator` 上的 `cpu()/cpu_mut()/bus()/bus_mut()` 等访问，返回类型不属稳定 API。
+- `Emulator` 公开方法：`new/reset/run_frame/step_instruction/drain_audio/
+  buffered_audio_samples/set_buttons/save_state/save_state_into/load_state`，以及
+  `config/cartridge/cpu/cpu_mut/bus/bus_mut`。
+- `StateError::NotImplemented` 已移除；当前变体为 `InvalidFormat`、
+  `UnsupportedVersion(u32)`、`Corrupt`。

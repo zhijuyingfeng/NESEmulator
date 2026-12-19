@@ -7,7 +7,7 @@
 use crate::address::{CpuAddr, PpuAddr};
 use crate::apu::Apu;
 use crate::buttons::Buttons;
-use crate::cartridge::{Cartridge, HeaderFormat, Mirroring};
+use crate::cartridge::Cartridge;
 use crate::error::{RomError, StateError};
 use crate::frame::Frame;
 use crate::mapper::{self, Mapper};
@@ -89,13 +89,34 @@ pub(crate) struct BusState {
     pub(crate) ppu: Ppu,
     pub(crate) apu: Apu,
     pub(crate) oam_dma: Option<u8>,
-    pub(crate) mapper_state: Vec<u8>,
+    pub(crate) mapper_state: MapperState,
     pub(crate) prg_ram: Vec<u8>,
-    pub(crate) chr_mem: Vec<u8>,
+    /// CHR RAM contents; `None` for CHR ROM cartridges (ROM is not stored).
+    pub(crate) chr_mem: Option<Vec<u8>>,
     pub(crate) ppu_rate_num: u32,
     pub(crate) ppu_rate_den: u32,
     pub(crate) ppu_dot_accumulator: u32,
-    pub(crate) mapper: u16,
+    pub(crate) cartridge_fingerprint: u64,
+}
+
+/// Versioned mapper-owned state inside a save state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct MapperState {
+    pub(crate) kind: u16,
+    pub(crate) version: u8,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Bus fields other than PPU, APU, mapper state and cartridge memories.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct BusCoreState {
+    pub(crate) ram: Vec<u8>,
+    pub(crate) controllers: [Controller; 2],
+    pub(crate) open_bus: u8,
+    pub(crate) oam_dma: Option<u8>,
+    pub(crate) ppu_rate_num: u32,
+    pub(crate) ppu_rate_den: u32,
+    pub(crate) ppu_dot_accumulator: u32,
     pub(crate) cartridge_fingerprint: u64,
 }
 
@@ -366,14 +387,20 @@ impl Bus {
             ppu: self.ppu.clone(),
             apu: self.apu.clone(),
             oam_dma: self.oam_dma,
-            mapper_state: self.mapper.save_state(),
+            mapper_state: MapperState {
+                kind: self.cartridge.mapper(),
+                version: self.mapper.state_version(),
+                bytes: self.mapper.save_state(),
+            },
             prg_ram: self.cartridge.prg_ram().to_vec(),
-            chr_mem: self.cartridge.chr().to_vec(),
+            chr_mem: self
+                .cartridge
+                .chr_ram()
+                .then(|| self.cartridge.chr().to_vec()),
             ppu_rate_num: self.ppu_rate_num,
             ppu_rate_den: self.ppu_rate_den,
             ppu_dot_accumulator: self.ppu_dot_accumulator,
-            mapper: self.cartridge.mapper(),
-            cartridge_fingerprint: cartridge_fingerprint(&self.cartridge),
+            cartridge_fingerprint: self.cartridge.fingerprint(),
         }
     }
 
@@ -384,14 +411,21 @@ impl Bus {
         sample_rate: u32,
     ) -> Result<(), StateError> {
         let (rate_num, rate_den) = region.ppu_dots_per_cpu_cycle();
+        let chr_matches = match &state.chr_mem {
+            Some(chr) if self.cartridge.chr_ram() => chr.len() == self.cartridge.chr().len(),
+            // Version 3 states always stored CHR bytes; accept them for CHR ROM
+            // cartridges only when they match the ROM exactly.
+            Some(chr) => chr.as_slice() == self.cartridge.chr(),
+            None => !self.cartridge.chr_ram(),
+        };
         if state.ram.len() != RAM_SIZE
             || state.prg_ram.len() != self.cartridge.prg_ram().len()
-            || state.chr_mem.len() != self.cartridge.chr().len()
+            || !chr_matches
             || state.ppu_rate_num != rate_num
             || state.ppu_rate_den != rate_den
             || state.ppu_dot_accumulator >= state.ppu_rate_den
-            || state.mapper != self.cartridge.mapper()
-            || state.cartridge_fingerprint != cartridge_fingerprint(&self.cartridge)
+            || state.mapper_state.kind != self.cartridge.mapper()
+            || state.cartridge_fingerprint != self.cartridge.fingerprint()
             || !state.ppu.is_valid_state()
             || !state.ppu.timing_matches(region)
             || !state.apu.is_valid_state()
@@ -402,7 +436,7 @@ impl Bus {
         // Load into a fresh mapper first so a corrupt mapper payload leaves the
         // live machine unchanged.
         let mut mapper = mapper::create(&self.cartridge).map_err(|_| StateError::Corrupt)?;
-        mapper.load_state(&state.mapper_state)?;
+        mapper.load_state(state.mapper_state.version, &state.mapper_state.bytes)?;
         self.ram.copy_from_slice(&state.ram);
         self.controllers = state.controllers;
         self.open_bus = state.open_bus;
@@ -411,7 +445,11 @@ impl Bus {
         self.apu.refresh_derived();
         self.oam_dma = state.oam_dma;
         self.cartridge.prg_ram_mut().copy_from_slice(&state.prg_ram);
-        self.cartridge.chr_mut().copy_from_slice(&state.chr_mem);
+        if let Some(chr) = &state.chr_mem {
+            if self.cartridge.chr_ram() {
+                self.cartridge.chr_mut().copy_from_slice(chr);
+            }
+        }
         self.ppu_rate_num = state.ppu_rate_num;
         self.ppu_rate_den = state.ppu_rate_den;
         self.ppu_dot_accumulator = state.ppu_dot_accumulator;
@@ -429,57 +467,40 @@ impl Bus {
     }
 }
 
-fn fingerprint_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+impl From<crate::state::legacy_v3::Controller> for Controller {
+    fn from(value: crate::state::legacy_v3::Controller) -> Self {
+        Self {
+            buttons: Buttons::from_bits(value.buttons.0),
+            strobe: value.strobe,
+            shift: value.shift,
+        }
     }
-    hash
 }
 
-fn cartridge_fingerprint(cart: &Cartridge) -> u64 {
-    let header = cart.header();
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    hash = fingerprint_bytes(
-        hash,
-        &match header.format {
-            HeaderFormat::INes => 0u8,
-            HeaderFormat::Nes2 => 1u8,
+impl From<crate::state::legacy_v3::BusState> for BusState {
+    fn from(value: crate::state::legacy_v3::BusState) -> Self {
+        Self {
+            ram: value.ram,
+            controllers: value.controllers.map(Controller::from),
+            open_bus: value.open_bus,
+            ppu: value.ppu.into(),
+            apu: value.apu.into(),
+            oam_dma: value.oam_dma,
+            mapper_state: MapperState {
+                kind: value.mapper,
+                version: 1,
+                bytes: value.mapper_state,
+            },
+            prg_ram: value.prg_ram,
+            // Version 3 always stored CHR bytes; the bus accepts them for CHR
+            // ROM only when they equal the cartridge's ROM.
+            chr_mem: Some(value.chr_mem),
+            ppu_rate_num: value.ppu_rate_num,
+            ppu_rate_den: value.ppu_rate_den,
+            ppu_dot_accumulator: value.ppu_dot_accumulator,
+            cartridge_fingerprint: value.cartridge_fingerprint,
         }
-        .to_le_bytes(),
-    );
-    hash = fingerprint_bytes(hash, &header.mapper.to_le_bytes());
-    hash = fingerprint_bytes(hash, &[header.submapper]);
-    hash = fingerprint_bytes(
-        hash,
-        &[match header.mirroring {
-            Mirroring::Horizontal => 0,
-            Mirroring::Vertical => 1,
-            Mirroring::FourScreen => 2,
-            Mirroring::OneScreenLower => 3,
-            Mirroring::OneScreenUpper => 4,
-        }],
-    );
-    hash = fingerprint_bytes(
-        hash,
-        &[
-            u8::from(header.battery),
-            u8::from(header.trainer),
-            u8::from(cart.chr_ram()),
-        ],
-    );
-    hash = fingerprint_bytes(hash, &(header.prg_rom_size as u64).to_le_bytes());
-    hash = fingerprint_bytes(hash, &(header.chr_rom_size as u64).to_le_bytes());
-    hash = fingerprint_bytes(hash, &(header.prg_ram_size as u64).to_le_bytes());
-    hash = fingerprint_bytes(hash, &(header.prg_nvram_size as u64).to_le_bytes());
-    hash = fingerprint_bytes(hash, cart.prg_rom());
-    if !cart.chr_ram() {
-        hash = fingerprint_bytes(hash, cart.chr());
     }
-    if let Some(trainer) = cart.trainer() {
-        hash = fingerprint_bytes(hash, trainer);
-    }
-    hash
 }
 
 #[cfg(test)]

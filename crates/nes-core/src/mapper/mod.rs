@@ -57,17 +57,28 @@ pub trait Mapper: fmt::Debug + Send {
     fn on_ppu_a12(&mut self, _high: bool, _ppu_cycle: u64) {}
 
     /// Serialize mapper-owned state (without the cartridge memories).
+    ///
+    /// The layout is versioned by [`Mapper::STATE_VERSION`]; bump it whenever
+    /// the byte layout changes and migrate in [`Mapper::load_state`].
     fn save_state(&self) -> Vec<u8> {
         Vec::new()
     }
 
     /// Restore mapper-owned state from [`Mapper::save_state`].
-    fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    fn load_state(&mut self, version: u8, bytes: &[u8]) -> Result<(), StateError> {
+        if version != self.state_version() {
+            return Err(StateError::UnsupportedVersion(u32::from(version)));
+        }
         if bytes.is_empty() {
             Ok(())
         } else {
             Err(StateError::InvalidFormat)
         }
+    }
+
+    /// Version of the state this mapper instance would emit.
+    fn state_version(&self) -> u8 {
+        1
     }
 }
 

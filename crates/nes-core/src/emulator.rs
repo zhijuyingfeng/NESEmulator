@@ -105,11 +105,24 @@ impl Emulator {
 
     /// Serialize the full machine state.
     pub fn save_state(&self) -> Vec<u8> {
-        crate::state::encode(&crate::state::SaveStateV3 {
-            config: self.config,
-            cpu: self.cpu.clone(),
-            bus: self.bus.save_state(),
-        })
+        let mut out = Vec::new();
+        self.save_state_into(&mut out);
+        out
+    }
+
+    /// Serialize the full machine state into `out`, reusing its allocation.
+    ///
+    /// `out` is cleared first. The framebuffer and immutable CHR ROM are not
+    /// stored; see the state module documentation for the chunked format.
+    pub fn save_state_into(&self, out: &mut Vec<u8>) {
+        crate::state::encode(
+            crate::state::SaveStateV4 {
+                config: self.config,
+                cpu: self.cpu.clone(),
+                bus: self.bus.save_state(),
+            },
+            out,
+        );
     }
 
     /// Restore a save state produced by [`Emulator::save_state`].
@@ -118,7 +131,7 @@ impl Emulator {
     /// are restored. Invalid or incompatible states return an error without
     /// applying the snapshot.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
-        let state = crate::state::decode(bytes, self.config)?;
+        let state = crate::state::decode(bytes)?;
         if !(1..=crate::apu::MAX_SAMPLE_RATE).contains(&state.config.sample_rate) {
             return Err(StateError::Corrupt);
         }
@@ -534,39 +547,6 @@ mod tests {
         let mut loaded = Emulator::new(&nrom_rom(0), huge).unwrap();
         loaded.load_state(&state).unwrap();
         assert_eq!(loaded.config().sample_rate, crate::apu::MAX_SAMPLE_RATE);
-    }
-
-    #[test]
-    fn legacy_v1_state_migrates_with_the_destination_configuration() {
-        let rom = mmc1_save_test_rom();
-        let config = EmulatorConfig {
-            region: Region::Pal,
-            sample_rate: 44_100,
-        };
-        let mut source = Emulator::new(&rom, config).unwrap();
-        source.run_frame();
-        let legacy = crate::state::SaveStateV1 {
-            cpu: source.cpu().clone(),
-            bus: source.bus().save_state(),
-        };
-        let payload = postcard::to_allocvec(&legacy).unwrap();
-        let mut bytes = b"NSSV".to_vec();
-        bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let mut destination = Emulator::new(&rom, config).unwrap();
-        destination.load_state(&bytes).unwrap();
-        assert_eq!(destination.config(), &config);
-        assert_eq!(destination.cpu().cycles(), source.cpu().cycles());
-        assert_eq!(
-            destination.bus().ppu_position(),
-            source.bus().ppu_position()
-        );
-        let mut ntsc_destination = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
-        assert_eq!(
-            ntsc_destination.load_state(&bytes),
-            Err(StateError::Corrupt)
-        );
     }
 
     #[test]

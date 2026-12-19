@@ -77,7 +77,10 @@ impl Mapper for CnRom {
         vec![self.bank]
     }
 
-    fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+    fn load_state(&mut self, version: u8, bytes: &[u8]) -> Result<(), StateError> {
+        if version != self.state_version() {
+            return Err(StateError::UnsupportedVersion(u32::from(version)));
+        }
         if bytes.len() != 1 {
             return Err(StateError::InvalidFormat);
         }
@@ -127,8 +130,12 @@ mod tests {
         let saved = mapper.save_state();
         mapper.reset();
         assert_eq!(mapper.ppu_read(PpuAddr::new(0x0000), &mut cart), 0);
-        mapper.load_state(&saved).unwrap();
+        let version = mapper.state_version();
+        mapper.load_state(version, &saved).unwrap();
         assert_eq!(mapper.ppu_read(PpuAddr::new(0x0000), &mut cart), 1);
-        assert_eq!(mapper.load_state(&[1, 2]), Err(StateError::InvalidFormat));
+        assert_eq!(
+            mapper.load_state(version, &[1, 2]),
+            Err(StateError::InvalidFormat)
+        );
     }
 }

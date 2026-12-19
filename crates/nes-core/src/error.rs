@@ -53,8 +53,6 @@ impl std::error::Error for RomError {}
 /// Errors that can occur while loading a save state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateError {
-    /// Save states are not implemented yet.
-    NotImplemented,
     /// The state buffer could not be parsed.
     InvalidFormat,
     /// The state was written by an incompatible format version.
@@ -66,7 +64,6 @@ pub enum StateError {
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotImplemented => f.write_str("save states are not implemented yet"),
             Self::InvalidFormat => f.write_str("invalid save-state format"),
             Self::UnsupportedVersion(version) => {
                 write!(f, "unsupported save-state version {version}")
@@ -103,7 +100,6 @@ mod tests {
         }
 
         let state_errors = [
-            StateError::NotImplemented,
             StateError::InvalidFormat,
             StateError::UnsupportedVersion(2),
             StateError::Corrupt,

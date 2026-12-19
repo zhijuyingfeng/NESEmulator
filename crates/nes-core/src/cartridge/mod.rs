@@ -1,8 +1,8 @@
 //! iNES and NES 2.0 cartridge parsing.
 //!
-//! C0 parses the header, PRG/CHR memories, trainer, mirroring, battery flag and
-//! mapper number. PRG RAM and the remaining NES 2.0 extended fields are added
-//! with the mappers that need them (C4).
+//! Parses the header, PRG/CHR memories, trainer (loaded into PRG RAM), mirroring,
+//! battery flag, mapper number and NES 2.0 PRG RAM/NVRAM sizes. The runtime
+//! cartridge identity is cached as a fingerprint for save-state validation.
 
 use std::fmt;
 
@@ -97,6 +97,7 @@ pub struct Cartridge {
     chr_mem: Box<[u8]>,
     trainer: Option<Box<[u8]>>,
     prg_ram: Box<[u8]>,
+    fingerprint: u64,
 }
 
 impl Cartridge {
@@ -206,13 +207,16 @@ impl Cartridge {
             // The iNES trainer is loaded into PRG RAM at $7000-$71FF.
             prg_ram[0x1000..0x1000 + TRAINER_LEN].copy_from_slice(trainer_data);
         }
-        Ok(Self {
+        let mut cart = Self {
             header,
             prg_rom,
             chr_mem,
             trainer,
             prg_ram,
-        })
+            fingerprint: 0,
+        };
+        cart.fingerprint = cart.compute_fingerprint();
+        Ok(cart)
     }
 
     /// Header metadata.
@@ -269,6 +273,65 @@ impl Cartridge {
     pub fn chr_ram(&self) -> bool {
         self.header.chr_rom_size == 0
     }
+
+    /// Cached identity hash of everything in the cartridge that can affect
+    /// emulation (header fields, PRG ROM, CHR ROM and trainer).
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    fn compute_fingerprint(&self) -> u64 {
+        let header = &self.header;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        hash = fingerprint_bytes(
+            hash,
+            &match header.format {
+                HeaderFormat::INes => 0u8,
+                HeaderFormat::Nes2 => 1u8,
+            }
+            .to_le_bytes(),
+        );
+        hash = fingerprint_bytes(hash, &header.mapper.to_le_bytes());
+        hash = fingerprint_bytes(hash, &[header.submapper]);
+        hash = fingerprint_bytes(
+            hash,
+            &[match header.mirroring {
+                Mirroring::Horizontal => 0,
+                Mirroring::Vertical => 1,
+                Mirroring::FourScreen => 2,
+                Mirroring::OneScreenLower => 3,
+                Mirroring::OneScreenUpper => 4,
+            }],
+        );
+        hash = fingerprint_bytes(
+            hash,
+            &[
+                u8::from(header.battery),
+                u8::from(header.trainer),
+                u8::from(self.chr_ram()),
+            ],
+        );
+        hash = fingerprint_bytes(hash, &(header.prg_rom_size as u64).to_le_bytes());
+        hash = fingerprint_bytes(hash, &(header.chr_rom_size as u64).to_le_bytes());
+        hash = fingerprint_bytes(hash, &(header.prg_ram_size as u64).to_le_bytes());
+        hash = fingerprint_bytes(hash, &(header.prg_nvram_size as u64).to_le_bytes());
+        hash = fingerprint_bytes(hash, &self.prg_rom);
+        if !self.chr_ram() {
+            hash = fingerprint_bytes(hash, &self.chr_mem);
+        }
+        if let Some(trainer) = &self.trainer {
+            hash = fingerprint_bytes(hash, trainer);
+        }
+        hash
+    }
+}
+
+fn fingerprint_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 fn decode_rom_size(

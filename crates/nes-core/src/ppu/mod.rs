@@ -70,6 +70,7 @@ pub struct Ppu {
     suppress_vblank: bool,
     nmi_pending: bool,
     nmi_line: bool,
+    #[serde(skip, default = "Frame::new")]
     frame: Frame,
     line_v: u16,
     line_fine_x: u8,
@@ -607,5 +608,59 @@ impl Ppu {
 impl Default for Ppu {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl From<crate::state::legacy_v3::SpriteSlot> for SpriteSlot {
+    fn from(value: crate::state::legacy_v3::SpriteSlot) -> Self {
+        Self {
+            x: value.x,
+            attr: value.attr,
+            low: value.low,
+            high: value.high,
+            sprite_zero: value.sprite_zero,
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::Ppu> for Ppu {
+    fn from(value: crate::state::legacy_v3::Ppu) -> Self {
+        Self {
+            control: value.control,
+            mask: value.mask,
+            status: value.status,
+            oam_addr: value.oam_addr,
+            oam: value.oam,
+            palette: value.palette,
+            vram: value.vram,
+            v: value.v,
+            t: value.t,
+            fine_x: value.fine_x,
+            write_toggle: value.write_toggle,
+            read_buffer: value.read_buffer,
+            io_bus: value.io_bus,
+            scanline: value.scanline,
+            dot: value.dot,
+            odd_frame: value.odd_frame,
+            frame_complete: value.frame_complete,
+            suppress_vblank: value.suppress_vblank,
+            nmi_pending: value.nmi_pending,
+            nmi_line: value.nmi_line,
+            frame: value.frame.into(),
+            line_v: value.line_v,
+            line_fine_x: value.line_fine_x,
+            sprites: value.sprites.map(SpriteSlot::from),
+            sprite_count: value.sprite_count,
+            sprite_a12: value.sprite_a12,
+            cycle: value.cycle,
+            a12: value.a12,
+            scanlines_per_frame: value.scanlines_per_frame,
+            odd_frame_skip: value.odd_frame_skip,
+            vblank_scanline: value.vblank_scanline,
+            bg_line: [0; 256],
+            sprite_line: [SpritePixel::default(); 256],
+            bg_line_valid: false,
+            sprite_line_valid: false,
+        }
     }
 }

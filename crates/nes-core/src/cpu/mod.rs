@@ -954,6 +954,24 @@ impl Cpu {
     }
 }
 
+impl From<crate::state::legacy_v3::Cpu> for Cpu {
+    fn from(value: crate::state::legacy_v3::Cpu) -> Self {
+        Self {
+            a: value.a,
+            x: value.x,
+            y: value.y,
+            sp: value.sp,
+            pc: CpuAddr::new(value.pc.0),
+            p: value.p,
+            cycles: value.cycles,
+            nmi_pending: value.nmi_pending,
+            irq_line: value.irq_line,
+            irq_pending: value.irq_pending,
+            halted: value.halted,
+        }
+    }
+}
+
 impl Default for Cpu {
     fn default() -> Self {
         Self::new()

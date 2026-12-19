@@ -914,3 +914,122 @@ impl Default for Apu {
         Self::new(1_789_773, 48_000)
     }
 }
+
+impl From<crate::state::legacy_v3::Envelope> for Envelope {
+    fn from(value: crate::state::legacy_v3::Envelope) -> Self {
+        Self {
+            start: value.start,
+            divider: value.divider,
+            decay: value.decay,
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::Pulse> for Pulse {
+    fn from(value: crate::state::legacy_v3::Pulse) -> Self {
+        Self {
+            enabled: value.enabled,
+            is_first: value.is_first,
+            control: value.control,
+            sweep: value.sweep,
+            timer_period: value.timer_period,
+            timer: value.timer,
+            duty_step: value.duty_step,
+            length: value.length,
+            envelope: value.envelope.into(),
+            sweep_divider: value.sweep_divider,
+            sweep_reload: value.sweep_reload,
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::Triangle> for Triangle {
+    fn from(value: crate::state::legacy_v3::Triangle) -> Self {
+        Self {
+            enabled: value.enabled,
+            control: value.control,
+            timer_period: value.timer_period,
+            timer: value.timer,
+            step: value.step,
+            length: value.length,
+            linear_counter: value.linear_counter,
+            linear_reload: value.linear_reload,
+            output_level: value.output_level,
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::Noise> for Noise {
+    fn from(value: crate::state::legacy_v3::Noise) -> Self {
+        Self {
+            enabled: value.enabled,
+            control: value.control,
+            mode: value.mode,
+            timer_period: value.timer_period,
+            timer: value.timer,
+            lfsr: value.lfsr,
+            length: value.length,
+            envelope: value.envelope.into(),
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::Dmc> for Dmc {
+    fn from(value: crate::state::legacy_v3::Dmc) -> Self {
+        Self {
+            enabled: value.enabled,
+            irq_enable: value.irq_enable,
+            loop_flag: value.loop_flag,
+            timer_period: value.timer_period,
+            timer: value.timer,
+            output_level: value.output_level,
+            sample_address: value.sample_address,
+            sample_length: value.sample_length,
+            current_address: value.current_address,
+            bytes_remaining: value.bytes_remaining,
+            sample_buffer: value.sample_buffer,
+            shift_register: value.shift_register,
+            bits_remaining: value.bits_remaining,
+            dma_request: value.dma_request,
+            dma_in_flight: value.dma_in_flight,
+            irq_flag: value.irq_flag,
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::FrameCounter> for FrameCounter {
+    fn from(value: crate::state::legacy_v3::FrameCounter) -> Self {
+        Self {
+            mode5: value.mode5,
+            inhibit: value.inhibit,
+            cycles: value.cycles,
+            irq: value.irq,
+        }
+    }
+}
+
+impl From<crate::state::legacy_v3::Apu> for Apu {
+    fn from(value: crate::state::legacy_v3::Apu) -> Self {
+        let mut apu = Self {
+            cpu_clock_hz: value.cpu_clock_hz.max(1),
+            sample_rate: value.sample_rate.clamp(1, MAX_SAMPLE_RATE),
+            sample_accumulator: value.sample_accumulator,
+            half_cycle_parity: value.half_cycle_parity,
+            pulse1: value.pulse1.into(),
+            pulse2: value.pulse2.into(),
+            triangle: value.triangle.into(),
+            noise: value.noise.into(),
+            dmc: value.dmc.into(),
+            frame_counter: value.frame_counter.into(),
+            buffer: value.buffer,
+            hp_prev_input: value.hp_prev_input,
+            hp_prev_output: value.hp_prev_output,
+            lp_output: value.lp_output,
+            hp_alpha: 0.0,
+            lp_beta: 0.0,
+            max_buffer_samples: 0,
+        };
+        apu.refresh_derived();
+        apu
+    }
+}

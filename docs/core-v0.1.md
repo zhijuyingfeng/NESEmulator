@@ -85,7 +85,7 @@
 - mapper 状态来自 `Mapper::save_state/load_state`；PPU 的绝对 cycle 与 MMC3 的
   A12/IRQ 时间戳一起存储，恢复后时序一致。
 - v1 迁移：v1 是保留的兼容布局（没有 `EmulatorConfig`；C0–C4 未发出过该格式），
-  用目标 emulator 当前配置补齐并校验 Region/采样率/PPU 几何一致；v2 直接恢复
+  用目标 emulator 当前配置补齐并校验 Region/采样率/PPU 几何一致；v3 直接恢复
   保存配置。
 - 校验：PRG/CHR 长度、mapper 编号、cartridge 身份指纹、PPU/APU 状态有效性、
   Region/采样率/PPU 几何；mapper 状态先在新建 mapper 上验证成功后才替换 live

@@ -141,6 +141,15 @@ async function runBrowser(name) {
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Loaded slot 1'),
     null, { timeout: 10000 });
   check(true, 'Load slot button restores the state');
+  // The dynamically created slot Load button must release focus too.
+  await page.keyboard.down('KeyZ');
+  const afterSlotLoad = await page.evaluate(() => ({
+    tag: document.activeElement && document.activeElement.tagName,
+    bits: window.__nes.keyboardBits,
+  }));
+  check((afterSlotLoad.bits & 0x01) === 0x01 && afterSlotLoad.tag !== 'BUTTON',
+    `keyboard works after slot Load (active: ${afterSlotLoad.tag}, bits: ${afterSlotLoad.bits})`);
+  await page.keyboard.up('KeyZ');
 
   // 5. Touch buttons: enable via the setting, then pointer events + layout.
   await page.locator('#screen').click();
@@ -196,9 +205,26 @@ async function runBrowser(name) {
   if (fullscreen) {
     const inFullscreen = await page.evaluate(() => {
       const el = document.fullscreenElement || document.webkitFullscreenElement;
-      return Boolean(el && el.querySelector('#touch-controls') && el.querySelector('.round.a'));
+      const canvasElement = document.getElementById('screen');
+      const canvas = canvasElement.getBoundingClientRect();
+      return {
+        containsTouch: Boolean(el && el.querySelector('#touch-controls') && el.querySelector('.round.a')),
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
+        objectFit: getComputedStyle(canvasElement).objectFit,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+      };
     });
-    check(inFullscreen, `fullscreen contains the touch controls (${fullscreen})`);
+    check(inFullscreen.containsTouch, `fullscreen contains the touch controls (${fullscreen})`);
+    check(
+      inFullscreen.canvasWidth > 300 &&
+        inFullscreen.canvasHeight > 300 &&
+        inFullscreen.objectFit === 'contain' &&
+        inFullscreen.canvasWidth <= inFullscreen.viewportWidth + 1 &&
+        inFullscreen.canvasHeight <= inFullscreen.viewportHeight + 1,
+      `fullscreen canvas scales with object-fit contain (${inFullscreen.canvasWidth.toFixed(0)}x${inFullscreen.canvasHeight.toFixed(0)})`,
+    );
     await page.click('#exit-fullscreen').catch(() => {});
     await page.evaluate(() => {
       if (document.fullscreenElement || document.webkitFullscreenElement) {
@@ -273,6 +299,10 @@ async function runBrowser(name) {
   // Same browser context (shared IndexedDB); bring it to front so the
   // background tab's requestAnimationFrame is not throttled.
   const page2 = await context.newPage();
+  page2.on('pageerror', (error) => errors.push(`page2 pageerror: ${error.message}`));
+  page2.on('console', (message) => {
+    if (message.type() === 'error') errors.push(`page2 console: ${message.text()}`);
+  });
   await page2.bringToFront();
   await page2.addInitScript(() => {
     const Native = window.AudioContext || window.webkitAudioContext;

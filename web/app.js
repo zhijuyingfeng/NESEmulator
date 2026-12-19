@@ -140,8 +140,9 @@ function updateRomInfo() {
   const emu = state.emulator;
   dom.romName.textContent = state.romName || '-';
   const prg = (emu.prg_rom_size() / 1024).toFixed(0);
-  const chr = (emu.chr_rom_size() / 1024).toFixed(0);
-  dom.romInfo.textContent = `mapper ${emu.mapper()} · PRG ${prg}K · CHR ${chr}K${emu.battery() ? ' · battery' : ''}`;
+  const chrRam = emu.chr_rom_size() === 0;
+  const chr = chrRam ? 'RAM' : `${(emu.chr_rom_size() / 1024).toFixed(0)}K`;
+  dom.romInfo.textContent = `mapper ${emu.mapper()} · PRG ${prg}K · CHR ${chr}${emu.battery() ? ' · battery' : ''}`;
 }
 
 function updateStats(now) {
@@ -188,7 +189,17 @@ function openDatabase() {
       if (!db.objectStoreNames.contains('saves')) db.createObjectStore('saves');
       if (!db.objectStoreNames.contains('roms')) db.createObjectStore('roms');
     };
-    request.onsuccess = () => finish(request.result);
+    request.onsuccess = () => {
+      if (settled) {
+        try {
+          request.result.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      finish(request.result);
+    };
     request.onerror = () => {
       console.warn('IndexedDB open failed:', request.error);
       finish(null);
@@ -304,6 +315,12 @@ async function setupAudio() {
     });
     state.audioNode.connect(state.audioCtx.destination);
     state.audioReady = true;
+    if (state.emulator) {
+      // Samples buffered while audio was unavailable would otherwise burst
+      // out on the first resume.
+      state.emulator.drain_audio();
+    }
+    clearAudioQueue();
     adoptAudioSampleRate();
     if (state.audioWanted) {
       state.audioCtx.resume().catch((error) => console.warn('audio resume failed:', error));
@@ -388,12 +405,12 @@ function isEditable(target) {
   if (!(target instanceof Element)) return false;
   if (target.isContentEditable) return true;
   const tag = target.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') return true;
-  if (tag === 'INPUT') {
-    const type = (target.getAttribute('type') || 'text').toLowerCase();
-    return !['range', 'checkbox', 'radio', 'button', 'submit', 'file'].includes(type);
-  }
-  return false;
+  // Form controls keep their normal keyboard behaviour while focused
+  // (arrows move a slider, Enter opens the file picker); the UI blurs them
+  // after use so game keys work again.
+  return (
+    tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A'
+  );
 }
 
 function keyboardBits() {
@@ -442,6 +459,20 @@ function currentButtons() {
 }
 
 // ------------------------------------------------------------- ROM & slots
+
+async function readRomFile(file) {
+  if (!file) return;
+  if (file.size > MAX_ROM_BYTES) {
+    setStatus(`ROM too large (${formatBytes(file.size)}; max ${formatBytes(MAX_ROM_BYTES)})`, true);
+    return;
+  }
+  try {
+    const buffer = await file.arrayBuffer();
+    loadRom(new Uint8Array(buffer), file.name);
+  } catch (error) {
+    setStatus(`Could not read file: ${error}`, true);
+  }
+}
 
 function loadRom(bytes, name) {
   if (!bytes || bytes.length === 0) {
@@ -691,13 +722,7 @@ function bindEvents() {
     // The hidden input must not keep focus: otherwise every game key would be
     // treated as "typing" and swallowed (and Enter would reopen the picker).
     dom.romFile.blur();
-    if (!file) return;
-    try {
-      const buffer = await file.arrayBuffer();
-      loadRom(new Uint8Array(buffer), file.name);
-    } catch (error) {
-      setStatus(`Could not read file: ${error}`, true);
-    }
+    await readRomFile(file);
   });
 
   dom.pause.addEventListener('click', () => {
@@ -808,11 +833,13 @@ function bindEvents() {
       dom.romFile.blur();
     }
   });
-  // Clicking buttons should not leave keyboard focus on them, so that game
-  // keys keep working (Enter/Space would otherwise re-trigger the button).
-  for (const button of document.querySelectorAll('button')) {
-    button.addEventListener('click', () => button.blur());
-  }
+  // Clicking buttons should not leave keyboard focus on them (Enter/Space
+  // would otherwise re-trigger them). Use delegation: slot buttons are
+  // created dynamically by renderSlots().
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest('button') : null;
+    if (target) target.blur();
+  });
 
   // Touch / pointer buttons.
   for (const button of document.querySelectorAll('[data-bit]')) {
@@ -856,13 +883,7 @@ function bindEvents() {
     event.preventDefault();
     wrap.classList.remove('drag-over');
     const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
-    if (!file) return;
-    try {
-      const buffer = await file.arrayBuffer();
-      loadRom(new Uint8Array(buffer), file.name);
-    } catch (error) {
-      setStatus(`Could not read file: ${error}`, true);
-    }
+    await readRomFile(file);
   });
 }
 

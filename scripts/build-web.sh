@@ -18,13 +18,19 @@ OUT="${OUT:-$ROOT/dist/web}"
 WASM_BINDGEN="${WASM_BINDGEN:-wasm-bindgen}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "error: python3 is required (used to resolve paths portably)" >&2
+    exit 1
+fi
+abspath() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+
 case "$OUT" in
     /*) ;;
     *) OUT="$ROOT/$OUT" ;;
 esac
-OUT="$(realpath -m -- "$OUT")"
-ROOT_REAL="$(realpath -m -- "$ROOT")"
-HOME_REAL="$(realpath -m -- "$HOME")"
+OUT="$(abspath "$OUT")"
+ROOT_REAL="$(abspath "$ROOT")"
+HOME_REAL="$(abspath "$HOME")"
 
 # Never let a typo in OUT delete the repository, the home directory, or an
 # ancestor of either.

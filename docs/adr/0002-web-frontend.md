@@ -56,7 +56,9 @@ Emscripten 端口，复用桌面的 `nes-app`（SDL3 窗口/输入/音频 + egui
 
 ## 理由
 
-- 保持 `nes-core` 完全不变且平台无关；Web 与桌面共用同一核心与存档格式 v4。
+- 保持 `nes-core` 平台无关；Web 与桌面共用同一核心与存档格式 v4。F2 只给核心新增
+  了一个加性 API `Emulator::set_audio_sample_rate`（Web 读档/音频就绪时对齐
+  AudioContext 采样率），不改变既有行为、序列化格式或既有调用方。
 - 依赖少、构建快（wasm 约 121 KB 未压缩 + 约 23 KB 的 `app.js` + 13 KB 的
   wasm-bindgen 胶水），可直接用 GitHub Pages 托管，也便于将来套上 Service Worker
   做离线。

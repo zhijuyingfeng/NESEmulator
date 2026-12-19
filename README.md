@@ -1,7 +1,7 @@
 # NESEmulator
 
 跨平台 NES 模拟器（Rust 核心 + SDL3/egui 前端）。核心 **C0–C5** 已完成，
-core v0.1 API 已冻结：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU、
+core API 保持兼容（0.2.0 仅新增加性音频采样率切换 API）：iNES/NES 2.0、NROM/UxROM/CNROM/MMC1/MMC3、2A03 CPU、
 2C02 PPU、APU 2A03、区域调度（NTSC/PAL/Dendy）、完整版本化存档/读档与帧循环。
 **F0 桌面前端 MVP** 已实现（`crates/nes-app`，SDL3 窗口/输入/音频 + egui UI，
 打开 ROM、暂停、重置、全屏、缩放、音量、键位/手柄映射、存档/读档、设置持久化）。
@@ -33,8 +33,8 @@ bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 ./scripts/serve-web.sh            # http://localhost:8080/
 ```
 
-发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + `SHA256SUMS`）；
-当前版本见 [v0.2.0](https://github.com/zhijuyingfeng/NESEmulator/releases/tag/v0.2.0)。
+发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + Web 静态包 +
+`SHA256SUMS`）；当前版本见 [v0.2.0](https://github.com/zhijuyingfeng/NESEmulator/releases/tag/v0.2.0)。
 产物要求：Linux glibc ≥ 2.35（在 Ubuntu 22.04 上构建）、Windows 10+ x64（随包携带
 `vcruntime140.dll`）、macOS 11+ arm64（Intel 需在 x86_64 主机上构建）。
 

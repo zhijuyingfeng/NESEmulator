@@ -331,8 +331,9 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 ## Web 前端（F2，`crates/nes-web` + `web/`）
 
 - 方案：ADR 0002；`wasm32-unknown-unknown` + `wasm-bindgen`（`cdylib`）导出
-  `WebEmulator`，核心不变；DOM/Canvas/WebAudio/IndexedDB/输入/循环在 `web/` 的
-  JavaScript 薄壳中，不使用 Emscripten、SDL3 或 egui。
+  `WebEmulator`；核心复用（F2 仅新增 `Emulator::set_audio_sample_rate` 加性 API）；
+  DOM/Canvas/WebAudio/IndexedDB/输入/循环在 `web/` 的 JavaScript 薄壳中，不使用
+  Emscripten、SDL3 或 egui。
 - 数据流：`app.js` 的 `requestAnimationFrame` 累加器按区域帧率调用
   `emulator.run_frame()`；帧缓冲通过 `frame_ptr()` 指向 wasm 内存并复制到
   `ImageData`（`putImageData`）；`drain_audio()` 的 f32 采样经 `AudioWorklet` 播放；

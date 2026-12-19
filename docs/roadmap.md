@@ -194,7 +194,7 @@
 
 - 状态：**实现完成**（2026-12-19，见 [f2-web.md](./f2-web.md) 与
   [ADR 0002](./adr/0002-web-frontend.md)）：评估 Emscripten/SDL3/egui 方案成本后
-  采用路线图允许的退化方案——核心不变、`crates/nes-web`（wasm-bindgen 导出）、
+  采用路线图允许的退化方案——核心复用（仅新增加性采样率 API）、`crates/nes-web`（wasm-bindgen 导出）、
   `web/` 静态前端（Canvas 2D、WebAudio AudioWorklet、IndexedDB 存档、键鼠/
   Gamepad/触屏输入、音量/区域/全屏），CI 用 Playwright 在 Chromium/Firefox/
   WebKit 上冒烟，部署到 GitHub Pages。WASM 约 121 KB（wasm-opt -O3）。

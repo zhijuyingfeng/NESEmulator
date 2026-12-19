@@ -2,8 +2,8 @@
 
 - 状态：实现完成（Chromium/Firefox 自动化与线上验证通过；WebKit 由 CI 用
   Playwright 验证）。Safari 真机与持续 60 fps 的最终验收仍需人工确认。
-- 方案：按 [ADR 0002](./adr/0002-web-frontend.md) 采用退化方案（核心不变 +
-  `wasm-bindgen` 导出 + JS/DOM 薄壳），未使用 Emscripten/SDL3。
+- 方案：按 [ADR 0002](./adr/0002-web-frontend.md) 采用退化方案（核心复用，仅新增
+  加性的采样率切换 API + `wasm-bindgen` 导出 + JS/DOM 薄壳），未使用 Emscripten/SDL3。
 - 在线版本：<https://zhijuyingfeng.github.io/NESEmulator/>（main 分支自动部署）
 - 范围：`crates/nes-web`、`web/`、`scripts/build-web.sh`、`scripts/serve-web.sh`、
   CI `web`/`pages` job
@@ -37,7 +37,7 @@ web/index.html + app.js + style.css + audio-worklet.js
 crates/nes-web (wasm-bindgen, WebEmulator)
         │
         ▼
-crates/nes-core (unchanged, core v0.1)
+crates/nes-core (reused; adds Emulator::set_audio_sample_rate)
 ```
 
 `WebEmulator` 暴露：`new(rom, region, sampleRate)`、`run_frame`、`frame_ptr`/
@@ -122,7 +122,8 @@ Firefox 约 11.7 ms/帧（nestest，headless；均为 release+wasm-opt），约 
   multivalue、sign-ext），且 CSS 使用 `aspect-ratio`，因此需要 **Safari/iOS 15+、
   Chrome 96+、Firefox 79+**（AudioWorklet 的 14.1 只是更松的下限）。
 - 音频仅在用户手势后启动；无音频设备或自动播放策略会保持 `suspended`（页面会
-  显示 “click to enable”）。8 秒内不再排队的音频会在 worklet 内被丢弃。
+  显示 “click to enable”）。worklet 的 ring buffer 约 0.5 秒，超出部分丢弃；核心
+  自身的音频缓冲最多保留 2 秒（换 ROM/重置/读档时清空）。
 - 帧缓冲复制方式为 Canvas 2D `putImageData`，未使用 WebGL；CRT/扫描线滤镜未实现。
 - 全屏使用 `.stage`（含触屏控件）；iOS Safari 不支持元素全屏，此时按钮无效。
 - 键位固定，Tab 保留给焦点导航（Select 在 Web 为右 Shift，与桌面默认的 Tab 不同）。

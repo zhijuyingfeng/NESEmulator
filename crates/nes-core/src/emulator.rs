@@ -107,7 +107,8 @@ impl Emulator {
     /// applying the snapshot.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         let state = crate::state::decode(bytes, self.config)?;
-        self.bus.load_state(state.bus)?;
+        self.bus
+            .load_state(state.bus, state.config.region, state.config.sample_rate)?;
         self.cpu = state.cpu;
         self.config = state.config;
         Ok(())
@@ -278,6 +279,7 @@ mod tests {
         for index in 0..16u8 {
             bus.cpu_write(CpuAddr::new(0x0300 + u16::from(index)), index);
         }
+        bus.cpu_write(CpuAddr::new(0x6000), 0x5A); // PRG RAM
 
         // APU: enable all channels, including DMC DMA.
         for (addr, value) in [
@@ -330,6 +332,18 @@ mod tests {
         loaded.load_state(&saved).unwrap();
         assert_eq!(loaded.cpu().cycles(), saved_cycles);
         assert_eq!(loaded.bus_mut().cpu_read(CpuAddr::new(0x8000)), 1);
+        let mut check = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+        check.load_state(&saved).unwrap();
+        assert_eq!(check.bus_mut().cpu_read(CpuAddr::new(0x0300)), 0);
+        assert_eq!(check.bus_mut().cpu_read(CpuAddr::new(0x030F)), 15);
+        assert_eq!(check.bus_mut().cpu_read(CpuAddr::new(0x6000)), 0x5A);
+        check.bus_mut().cpu_write(CpuAddr::new(0x4016), 1);
+        check.bus_mut().cpu_write(CpuAddr::new(0x4016), 0);
+        let buttons: Vec<u8> = (0..8)
+            .map(|_| check.bus_mut().cpu_read(CpuAddr::new(0x4016)) & 1)
+            .collect();
+        assert_eq!(buttons[0], 1); // A
+        assert_eq!(buttons[3], 1); // Start
         let mut loaded_audio = Vec::new();
         for _ in 0..60 {
             loaded.run_frame();
@@ -363,6 +377,18 @@ mod tests {
         other_rom[16] = 0xEA;
         let mut other = Emulator::new(&other_rom, EmulatorConfig::default()).unwrap();
         assert_eq!(other.load_state(&state), Err(StateError::Corrupt));
+        let mut vertical_rom = nrom_rom(0);
+        vertical_rom[6] |= 1; // same PRG, different header mirroring
+        let mut vertical = Emulator::new(&vertical_rom, EmulatorConfig::default()).unwrap();
+        assert_eq!(vertical.load_state(&state), Err(StateError::Corrupt));
+        let mut chr_rom = nrom_rom(0);
+        chr_rom[5] = 1;
+        chr_rom.extend_from_slice(&vec![0u8; 8 * 1024]);
+        let mut chr_emulator = Emulator::new(&chr_rom, EmulatorConfig::default()).unwrap();
+        assert_eq!(chr_emulator.load_state(&state), Err(StateError::Corrupt));
+        let mut trailing = state.clone();
+        trailing.extend_from_slice(b"trailing");
+        assert_eq!(emulator.load_state(&trailing), Err(StateError::Corrupt));
         let mut truncated = state;
         truncated.pop();
         assert_eq!(emulator.load_state(&truncated), Err(StateError::Corrupt));
@@ -398,6 +424,16 @@ mod tests {
         pal.run_frame();
         let pal_cycles = pal.cpu().cycles() - pal_start;
         assert!(pal_cycles > ntsc_cycles + 3000);
+        let mut dendy = Emulator::new(
+            &rom,
+            EmulatorConfig {
+                region: Region::Dendy,
+                sample_rate: 48_000,
+            },
+        )
+        .unwrap();
+        dendy.run_frame();
+        assert_eq!(dendy.bus().ppu_position().0, 291);
     }
 
     #[test]
@@ -416,6 +452,15 @@ mod tests {
         assert_eq!(ntsc.config(), &pal_config);
         assert_eq!(ntsc.bus().ppu_position(), pal.bus().ppu_position());
         assert_eq!(ntsc.cpu().cycles(), pal_cycles);
+        for _ in 0..5 {
+            pal.run_frame();
+            ntsc.run_frame();
+        }
+        assert_eq!(
+            frame_hash(ntsc.bus().ppu_frame()),
+            frame_hash(pal.bus().ppu_frame())
+        );
+        assert_eq!(ntsc.cpu().cycles(), pal.cpu().cycles());
     }
 
     #[test]
@@ -443,6 +488,11 @@ mod tests {
         assert_eq!(
             destination.bus().ppu_position(),
             source.bus().ppu_position()
+        );
+        let mut ntsc_destination = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+        assert_eq!(
+            ntsc_destination.load_state(&bytes),
+            Err(StateError::Corrupt)
         );
     }
 

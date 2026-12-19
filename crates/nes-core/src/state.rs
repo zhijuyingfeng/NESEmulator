@@ -3,8 +3,10 @@
 //! The public API is `Emulator::save_state` / `Emulator::load_state`. The byte
 //! stream starts with a magic/version envelope, followed by a postcard payload
 //! containing the complete CPU, bus, PPU, APU, mapper, controller and memory
-//! state. Version 1 predates configuration storage and is migrated by filling
-//! the destination emulator's configuration; version 2 is the current format.
+//! state. Version 2 is the current format. Version 1 is a reserved
+//! compatibility layout (machine state without configuration) that is
+//! migrated by filling the destination emulator's configuration; no C0-C4
+//! release emitted this envelope.
 
 use crate::bus::BusState;
 use crate::cpu::Cpu;
@@ -24,9 +26,9 @@ pub(crate) struct SaveStateV2 {
     pub(crate) bus: BusState,
 }
 
-/// Legacy version 1 snapshot. It stored the machine but not the emulator
-/// configuration; migration fills the configuration from the destination
-/// emulator.
+/// Reserved legacy version 1 layout. It stores the machine but not the
+/// emulator configuration; migration fills the configuration from the
+/// destination emulator.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SaveStateV1 {
     pub(crate) cpu: Cpu,
@@ -57,10 +59,20 @@ pub(crate) fn decode(
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
     let payload = &bytes[8..];
     match version {
-        STATE_VERSION => postcard::from_bytes(payload).map_err(|_| StateError::Corrupt),
+        STATE_VERSION => {
+            let (state, rest): (SaveStateV2, _) =
+                postcard::take_from_bytes(payload).map_err(|_| StateError::Corrupt)?;
+            if !rest.is_empty() {
+                return Err(StateError::Corrupt);
+            }
+            Ok(state)
+        }
         1 => {
-            let legacy: SaveStateV1 =
-                postcard::from_bytes(payload).map_err(|_| StateError::Corrupt)?;
+            let (legacy, rest): (SaveStateV1, _) =
+                postcard::take_from_bytes(payload).map_err(|_| StateError::Corrupt)?;
+            if !rest.is_empty() {
+                return Err(StateError::Corrupt);
+            }
             Ok(SaveStateV2 {
                 config: current_config,
                 cpu: legacy.cpu,

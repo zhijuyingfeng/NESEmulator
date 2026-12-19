@@ -201,15 +201,16 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 
 ## 区域时序（C5）
 
-| Region | CPU clock | PPU dots / CPU cycle | scanlines / frame | odd-frame skip | PPU clock |
-|---|---:|---:|---:|---|---:|
-| NTSC | 1,789,773 Hz | 3/1 | 262 | yes | 5,369,319 Hz |
-| PAL | 1,662,607 Hz | 16/5 | 312 | no | 5,320,342 Hz |
-| Dendy | 1,773,448 Hz | 3/1 | 312 | no | 5,320,344 Hz |
+| Region | CPU clock | PPU dots / CPU cycle | scanlines / frame | VBlank/NMI line | odd-frame skip | PPU clock |
+|---|---:|---:|---:|---:|---|---:|
+| NTSC | 1,789,773 Hz | 3/1 | 262 | 241 | yes | 5,369,319 Hz |
+| PAL | 1,662,607 Hz | 16/5 | 312 | 241 | no | 5,320,342 Hz |
+| Dendy | 1,773,448 Hz | 3/1 | 312 | 291 | no | 5,320,344 Hz |
 
 - `region` 保存上述数据；`Bus` 用整数累加器按 CPU cycle 推进 PPU（PAL 每 5 个 CPU
   cycle 推进 16 个 PPU dot），`Ppu` 使用配置的 scanline 数，预渲染行为最后一
-  scanline；`odd_frame_skip` 只对 NTSC 生效。
+  scanline；`odd_frame_skip` 只对 NTSC 生效；`vblank_scanline` 配置 VBlank/NMI
+  起点（Dendy 为 291，NTSC/PAL 为 241）。
 - APU 的 CPU 时钟和采样率来自 `region`；但噪声/DMC period 表和 frame counter
   阈值仍使用 NTSC 常量。NTSC 是完整验证目标；PAL/Dendy 已通过同一常量接口接入
   调度与几何，未做外部 ROM 逐项验证。
@@ -221,17 +222,19 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   `BusState`：2 KiB RAM、手柄、open bus、PPU（含 framebuffer、OAM、VRAM、调色板、
   scroll、A12/IRQ 相位与 PPU cycle）、APU（含所有通道、frame counter、DMC DMA 状态、
   音频缓冲、滤波器状态和采样累加器）、mapper 状态、PRG RAM、CHR 内存、PPU/CPU
-  时钟比例和 dot 累加器。
+  时钟比例和 dot 累加器，以及 cartridge 身份指纹（header 的 mapper/子 mapper/
+  mirroring/four-screen/CHR RAM/大小/trainer 标志、PRG ROM、CHR ROM 与 trainer）。
 - `Mapper::save_state/load_state` 提供每个 mapper 的寄存器/IRQ/shift 状态。
   `Ppu::cycle` 与 mapper 内的绝对 PPU-cycle 时间戳一起存档，保证 MMC3 A12/IRQ
   在恢复后时序一致。
-- 版本迁移：version 1 是未保存 `EmulatorConfig` 的旧格式，迁移时使用目标
-  emulator 当前配置补齐；当前 version 2 直接携带并恢复配置。未知版本返回
-  `StateError::UnsupportedVersion`。
+- 版本迁移：version 2 是当前格式；version 1 是保留的兼容布局（只含机器状态、
+  不含配置；C0–C4 从未发出该格式）。迁移时使用目标 emulator 当前配置，并校验
+  BusState 中的 Region/采样率/PPU 几何与目标配置一致，不一致时拒绝。未知版本
+  返回 `StateError::UnsupportedVersion`。
 - 校验与恢复：magic/payload 错误分别返回 `InvalidFormat`/`Corrupt`；加载前检查
-  PRG 长度、CHR 长度、mapper 编号、PRG ROM FNV 指纹、PPU/APU 状态有效性，并在
-  新的 mapper 实例上验证 mapper 状态后才替换 live state。`load_state` 会恢复
-  保存的 region/sample rate 配置。
+  PRG 长度、CHR 长度、mapper 编号、cartridge 身份指纹、PPU/APU 状态有效性、
+  Region/采样率与 PPU 几何一致性，并在新的 mapper 实例上验证 mapper 状态后才
+  替换 live state。`load_state` 会恢复保存的 region/sample rate 配置。
 - 确定性：`save → load → 运行 N 帧` 与直接继续 N 帧的最终帧哈希、全部音频采样
   和 CPU cycle 相同；随机字节存档模糊测试不 panic；v1 迁移、错误信封与错误
   ROM 指纹均有单元测试。

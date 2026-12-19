@@ -9,6 +9,8 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 
+use crate::region::Region;
+
 const LENGTH_TABLE: [u8; 32] = [
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22,
     192, 24, 72, 26, 16, 28, 32, 30,
@@ -719,6 +721,10 @@ impl Apu {
             && self.pulse2.duty_step <= 7
             && self.triangle.step <= 31
             && self.dmc.bits_remaining <= 8
+    }
+
+    pub(crate) fn timing_matches(&self, region: Region, sample_rate: u32) -> bool {
+        self.cpu_clock_hz == region.cpu_clock_hz() && self.sample_rate == sample_rate
     }
 
     /// Advance the APU by one CPU cycle.

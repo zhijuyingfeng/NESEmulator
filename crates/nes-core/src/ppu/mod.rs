@@ -13,6 +13,7 @@ use crate::address::PpuAddr;
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::frame::Frame;
 use crate::mapper::Mapper;
+use crate::region::Region;
 use serde::{Deserialize, Serialize};
 
 const OAM_SIZE: usize = 256;
@@ -62,6 +63,7 @@ pub struct Ppu {
     a12: bool,
     scanlines_per_frame: u16,
     odd_frame_skip: bool,
+    vblank_scanline: u16,
 }
 
 impl Ppu {
@@ -98,6 +100,7 @@ impl Ppu {
             a12: false,
             scanlines_per_frame: 262,
             odd_frame_skip: true,
+            vblank_scanline: 241,
         }
     }
 
@@ -105,15 +108,23 @@ impl Ppu {
     pub fn reset(&mut self) {
         let scanlines = self.scanlines_per_frame;
         let odd_frame_skip = self.odd_frame_skip;
+        let vblank_scanline = self.vblank_scanline;
         *self = Self::new();
         self.scanlines_per_frame = scanlines;
         self.odd_frame_skip = odd_frame_skip;
+        self.vblank_scanline = vblank_scanline;
     }
 
     /// Configure the number of scanlines per frame (262 NTSC, 312 PAL/Dendy).
-    pub(crate) fn configure_scanlines(&mut self, scanlines: u16, odd_frame_skip: bool) {
+    pub(crate) fn configure_scanlines(
+        &mut self,
+        scanlines: u16,
+        odd_frame_skip: bool,
+        vblank_scanline: u16,
+    ) {
         self.scanlines_per_frame = scanlines.max(240);
         self.odd_frame_skip = odd_frame_skip;
+        self.vblank_scanline = vblank_scanline;
     }
 
     fn pre_render_scanline(&self) -> u16 {
@@ -125,16 +136,24 @@ impl Ppu {
             && self.vram.len() == VRAM_SIZE
             && self.frame.pixels().len() == Frame::BYTE_LEN
             && self.scanlines_per_frame >= 240
+            && self.vblank_scanline > 240
+            && self.vblank_scanline < self.scanlines_per_frame
             && self.scanline < self.scanlines_per_frame
             && self.dot <= 340
             && self.sprite_count <= self.sprites.len()
+    }
+
+    pub(crate) fn timing_matches(&self, region: Region) -> bool {
+        self.scanlines_per_frame == region.scanlines_per_frame()
+            && self.odd_frame_skip == region.odd_frame_skip()
+            && self.vblank_scanline == region.vblank_scanline()
     }
 
     /// Advance one PPU dot.
     pub(crate) fn tick(&mut self, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
         let rendering_enabled = self.mask & 0x18 != 0;
 
-        if self.scanline == 241 && self.dot == 1 {
+        if self.scanline == self.vblank_scanline && self.dot == 1 {
             if self.suppress_vblank {
                 self.suppress_vblank = false;
             } else {
@@ -325,7 +344,7 @@ impl Ppu {
         match reg & 0x07 {
             2 => {
                 let result = (self.status & 0xE0) | (self.io_bus & 0x1F);
-                if self.scanline == 241 && self.dot == 1 {
+                if self.scanline == self.vblank_scanline && self.dot == 1 {
                     // Reading $2002 on the clock VBL would be set suppresses it
                     // for this frame (including NMI).
                     self.suppress_vblank = true;

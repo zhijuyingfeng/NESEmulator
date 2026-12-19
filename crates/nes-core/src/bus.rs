@@ -7,7 +7,7 @@
 use crate::address::{CpuAddr, PpuAddr};
 use crate::apu::Apu;
 use crate::buttons::Buttons;
-use crate::cartridge::Cartridge;
+use crate::cartridge::{Cartridge, HeaderFormat, Mirroring};
 use crate::error::{RomError, StateError};
 use crate::frame::Frame;
 use crate::mapper::{self, Mapper};
@@ -96,7 +96,7 @@ pub(crate) struct BusState {
     pub(crate) ppu_rate_den: u32,
     pub(crate) ppu_dot_accumulator: u32,
     pub(crate) mapper: u16,
-    pub(crate) prg_rom_fingerprint: u64,
+    pub(crate) cartridge_fingerprint: u64,
 }
 
 impl Bus {
@@ -334,8 +334,11 @@ impl Bus {
         self.ppu_rate_num = num;
         self.ppu_rate_den = den;
         self.ppu_dot_accumulator = 0;
-        self.ppu
-            .configure_scanlines(region.scanlines_per_frame(), region.odd_frame_skip());
+        self.ppu.configure_scanlines(
+            region.scanlines_per_frame(),
+            region.odd_frame_skip(),
+            region.vblank_scanline(),
+        );
     }
 
     /// Append audio samples generated since the previous call.
@@ -358,20 +361,29 @@ impl Bus {
             ppu_rate_den: self.ppu_rate_den,
             ppu_dot_accumulator: self.ppu_dot_accumulator,
             mapper: self.cartridge.mapper(),
-            prg_rom_fingerprint: prg_rom_fingerprint(self.cartridge.prg_rom()),
+            cartridge_fingerprint: cartridge_fingerprint(&self.cartridge),
         }
     }
 
-    pub(crate) fn load_state(&mut self, state: BusState) -> Result<(), StateError> {
+    pub(crate) fn load_state(
+        &mut self,
+        state: BusState,
+        region: Region,
+        sample_rate: u32,
+    ) -> Result<(), StateError> {
+        let (rate_num, rate_den) = region.ppu_dots_per_cpu_cycle();
         if state.ram.len() != RAM_SIZE
             || state.prg_ram.len() != self.cartridge.prg_ram().len()
             || state.chr_mem.len() != self.cartridge.chr().len()
-            || state.ppu_rate_num == 0
-            || state.ppu_rate_den == 0
+            || state.ppu_rate_num != rate_num
+            || state.ppu_rate_den != rate_den
+            || state.ppu_dot_accumulator >= state.ppu_rate_den
             || state.mapper != self.cartridge.mapper()
-            || state.prg_rom_fingerprint != prg_rom_fingerprint(self.cartridge.prg_rom())
+            || state.cartridge_fingerprint != cartridge_fingerprint(&self.cartridge)
             || !state.ppu.is_valid_state()
+            || !state.ppu.timing_matches(region)
             || !state.apu.is_valid_state()
+            || !state.apu.timing_matches(region, sample_rate)
         {
             return Err(StateError::Corrupt);
         }
@@ -395,11 +407,55 @@ impl Bus {
     }
 }
 
-fn prg_rom_fingerprint(prg: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for &byte in prg {
+fn fingerprint_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn cartridge_fingerprint(cart: &Cartridge) -> u64 {
+    let header = cart.header();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    hash = fingerprint_bytes(
+        hash,
+        &match header.format {
+            HeaderFormat::INes => 0u8,
+            HeaderFormat::Nes2 => 1u8,
+        }
+        .to_le_bytes(),
+    );
+    hash = fingerprint_bytes(hash, &header.mapper.to_le_bytes());
+    hash = fingerprint_bytes(hash, &[header.submapper]);
+    hash = fingerprint_bytes(
+        hash,
+        &[match header.mirroring {
+            Mirroring::Horizontal => 0,
+            Mirroring::Vertical => 1,
+            Mirroring::FourScreen => 2,
+            Mirroring::OneScreenLower => 3,
+            Mirroring::OneScreenUpper => 4,
+        }],
+    );
+    hash = fingerprint_bytes(
+        hash,
+        &[
+            u8::from(header.battery),
+            u8::from(header.trainer),
+            u8::from(cart.chr_ram()),
+        ],
+    );
+    hash = fingerprint_bytes(hash, &(header.prg_rom_size as u64).to_le_bytes());
+    hash = fingerprint_bytes(hash, &(header.chr_rom_size as u64).to_le_bytes());
+    hash = fingerprint_bytes(hash, &(header.prg_ram_size as u64).to_le_bytes());
+    hash = fingerprint_bytes(hash, &(header.prg_nvram_size as u64).to_le_bytes());
+    hash = fingerprint_bytes(hash, cart.prg_rom());
+    if !cart.chr_ram() {
+        hash = fingerprint_bytes(hash, cart.chr());
+    }
+    if let Some(trainer) = cart.trainer() {
+        hash = fingerprint_bytes(hash, trainer);
     }
     hash
 }

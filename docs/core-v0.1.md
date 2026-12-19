@@ -2,8 +2,9 @@
 
 - 日期：2026-12-19
 - 范围：`nes-core`（不含前端）。对外 API 在 C5 冻结为 core v0.1。
-- 目标平台核心：NTSC；PAL/Dendy 通过 `Region` 常量接口接入 CPU/PPU 调度与帧几何，
-  APU 内部 rate/frame 表仍为 NTSC 数据（见“已记录限制”）。
+- 目标平台核心：NTSC；PAL/Dendy 通过 `Region` 常量接口接入 CPU/PPU 调度与帧几何
+  （Dendy 的 VBlank/NMI 为 scanline 291）；APU 内部 rate/frame 表仍为 NTSC 数据
+  （见“已记录限制”）。
 
 ## 自动化门禁
 
@@ -79,13 +80,16 @@
 - magic `NSSV` + little-endian version；当前 version 2；payload 为 postcard 编码。
   payload 含 `EmulatorConfig`、CPU、BusState（RAM、手柄、open bus、PPU、APU、
   mapper 状态、PRG RAM、CHR 内存、PPU/CPU 时钟比例与累加器、mapper 编号和 PRG ROM
-  指纹）。
+  指纹，身份指纹覆盖 header 中影响运行时行为的 mirroring/four-screen/CHR RAM/
+  大小等字段、PRG ROM、CHR ROM 和 trainer）。
 - mapper 状态来自 `Mapper::save_state/load_state`；PPU 的绝对 cycle 与 MMC3 的
   A12/IRQ 时间戳一起存储，恢复后时序一致。
-- v1 迁移：旧格式没有 `EmulatorConfig`，用目标 emulator 当前配置补齐；v2 直接
-  恢复保存配置。
-- 校验：PRG/CHR 长度、mapper 编号、PRG ROM FNV 指纹、PPU/APU 状态有效性；
-  mapper 状态先在新建 mapper 上验证成功后才替换 live 状态。
+- v1 迁移：v1 是保留的兼容布局（没有 `EmulatorConfig`；C0–C4 未发出过该格式），
+  用目标 emulator 当前配置补齐并校验 Region/采样率/PPU 几何一致；v2 直接恢复
+  保存配置。
+- 校验：PRG/CHR 长度、mapper 编号、cartridge 身份指纹、PPU/APU 状态有效性、
+  Region/采样率/PPU 几何；mapper 状态先在新建 mapper 上验证成功后才替换 live
+  state。
 
 ## 10 分钟无头运行
 

@@ -45,6 +45,17 @@ impl Region {
         matches!(self, Self::Ntsc)
     }
 
+    /// Scanline on which the VBlank flag/NMI is asserted.
+    ///
+    /// Dendy's VBlank starts at scanline 291 (50 lines after NTSC/PAL) while
+    /// still using 312 lines and a pre-render line at 311.
+    pub const fn vblank_scanline(self) -> u16 {
+        match self {
+            Self::Ntsc | Self::Pal => 241,
+            Self::Dendy => 291,
+        }
+    }
+
     /// PPU dot clock derived from the CPU clock and dot ratio.
     pub const fn ppu_clock_hz(self) -> u32 {
         let (num, den) = self.ppu_dots_per_cpu_cycle();
@@ -75,6 +86,9 @@ mod tests {
         assert!(Region::Ntsc.odd_frame_skip());
         assert!(!Region::Pal.odd_frame_skip());
         assert!(!Region::Dendy.odd_frame_skip());
+        assert_eq!(Region::Ntsc.vblank_scanline(), 241);
+        assert_eq!(Region::Pal.vblank_scanline(), 241);
+        assert_eq!(Region::Dendy.vblank_scanline(), 291);
         assert_eq!(Region::Ntsc.ppu_clock_hz(), 5_369_319);
         assert_eq!(Region::Pal.ppu_clock_hz(), 5_320_342);
         assert_eq!(Region::Dendy.ppu_clock_hz(), 5_320_344);

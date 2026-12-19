@@ -54,7 +54,9 @@
   启用 thin LTO 与 `codegen-units=1`；`--hash` 未指定时不再逐帧计算 FNV。
 - 剩余热点（按 3000 帧测量）：PPU+APU tick 约 3.6 ms/帧、CPU 约 0.8 ms/帧、
   渲染约 2.5 ms/帧。进一步优化需要更大的结构改动（如 mapper 由 trait object
-  改为枚举以消除虚调用、PPU 逐 dot 状态机化）。
+  改为枚举以消除虚调用、PPU 逐 dot 状态机化）。—— 其中 mapper 静态枚举、PPU
+  快速路径与 APU LUT/盒式平均已在 0.4.0 实现（见 [review-0.4.0.md](./review-0.4.0.md)），
+  逐 dot 状态机化仍留待后续。
 - 已知代价：`run_frame` 的帧边界不再受 `$2002` VBL 抑制影响，因此 `mmc3_test`
   的 4-scanline 脚本从 300 帧调整为 400 帧（300 次调用现在严格等于 300 帧）。
 

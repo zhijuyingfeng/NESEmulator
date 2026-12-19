@@ -715,7 +715,7 @@ checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
 name = "nes-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "egui-sdl3",
  "nes-core",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "nes-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "postcard",
  "serde",
@@ -735,14 +735,14 @@ dependencies = [
 
 [[package]]
 name = "nes-headless"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nes-core",
 ]
 
 [[package]]
 name = "nes-web"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nes-core",
  "wasm-bindgen",

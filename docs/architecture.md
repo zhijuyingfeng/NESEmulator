@@ -72,7 +72,7 @@ impl Emulator {
 |---|---|
 | `$0000-$1FFF` | 2 KiB 内部 RAM，镜像到 `$1FFF` |
 | `$2000-$3FFF` | PPU 寄存器窗口，每 8 字节镜像；读写走 `Ppu::cpu_read/cpu_write` |
-| `$4000-$4013`, `$4015` | APU 寄存器；`$4015` 读返回状态并清 frame IRQ，写启用/禁用通道并清 DMC IRQ |
+| `$4000-$4013`, `$4015` | APU 寄存器；`$4015` 读返回状态（bit 5 保留 open bus）并清 frame IRQ，写启用/禁用通道并清 DMC IRQ |
 | `$4014` | 写：发起 OAM DMA（CPU 在下一指令边界停顿 513/514 周期并搬运 256 字节）；读返回 open bus |
 | `$4016` | 写：两个手柄的 strobe；读：手柄 1 移位寄存器（位 0 数据，位 1-7 保留 open bus） |
 | `$4017` | 写：APU frame counter（4/5-step、IRQ inhibit）；读：手柄 2 移位寄存器 |
@@ -139,10 +139,10 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   有效渲染 scanline 且渲染开启时 A12 只在 fetch 相位边界（`(dot-1)%8 == 0/4`，
   外加 dot 0）求值；VBlank 或渲染关闭时每个 dot 求值。逐行缓存由滚动快照派生，
   不写入存档；读档后当前行剩余部分回退到逐像素路径，下一行在 dot 0 重建缓存。
-  行中 mask/滚动变化回退到逐像素路径。
-  缓存生效时，mid-scanline 的 PPUCTRL pattern-table 选择、mapper mirroring/CHR
-  bank、CHR RAM 或 nametable 写入要到下一行才反映到 `bg_line`（逐像素路径会立即
-  看到），属已记录的近似。
+  行中写入 `$2000/$2001/$2005/$2006/$2007`、`$2007` 读取或任何 mapper 写入都会
+  立即使两个行缓存失效，剩余像素改走逐像素路径并读取当前 `v`/`fine_x` 与当前
+  mapper/CHR 状态（因此 mid-scanline 的 PPUCTRL/mapper/CHR 变化会立即反映；行首
+  已构建的精灵槽位数据仍来自行首求值，属已记录近似）。
 
 ### PPU 已知限制（C2 记录）
 
@@ -181,15 +181,18 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   DMC/OAM DMA 竞争；DMC 输出已实现 7-bit delta counter（±2、越界保持），DMA
   load/reload 时序仍为近似。
 - 三角 timer 重载 period 值（P+1 CPU cycle 步进）；噪声/DMC 表值即完整 CPU 周期，
-  重载 period-1；均未做逐周期 jitter 修正；DMC 与非线性和混音表为常用公式实现。
+  重载 period-1；均未做逐周期 jitter 修正；混音使用 pulse 31 项常量表与共享的
+  16×16×128 TND 表，降采样为输出周期内盒式平均后接 90 Hz 高通/14 kHz 低通。
 - 区域：APU 的 CPU 时钟/采样率使用 `Region`，但噪声/DMC period 表、frame counter
   阈值和 DMC 采样速率仍为 NTSC 数据；PAL/Dendy 音频未做逐项验证。
 
 ## 卡带与 Mapper（C4）
 
 - `Cartridge` 持有解析后的 PRG、CHR（ROM 或 RAM）、trainer 与头部元数据。
-- `Mapper` trait 每次访问都拿到 `&mut Cartridge`，因此 mapper 不需要共享所有权或
-  内部可变性；`Nrom` 只做映射，不持有 ROM 数据。
+- 活动 mapper 是 `enum Mapper`（Nrom/Mmc1/UxRom/CnRom/Mmc3），`MapperImpl` trait
+  的实现通过枚举静态分发（无 `Box<dyn Mapper>` 虚表调用）；每个实现每次访问都拿到
+  `&mut Cartridge`，因此 mapper 不需要共享所有权或内部可变性；UxROM/CNROM/MMC1/
+  MMC3 预计算 PRG/CHR 窗口字节偏移，写 bank 寄存器/复位/读档时重算。
 - mirroring 存在 mapper 中（`mapper.mirroring()`），供 PPU 使用；NROM 直接
   采用头部声明并支持 `FourScreen`；MMC1 可动态选择单屏/H/V（FourScreen 由
   header 固定）；MMC3 可动态切换 H/V（FourScreen 由 header 固定）。
@@ -205,7 +208,7 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - PRG RAM：所有已实现 mapper 在 `$6000-$7FFF` 提供 PRG RAM；NES 2.0 的 byte 10
   解码 volatile/NVRAM 大小，二者都声明为 0 时仍保留 8 KiB 兼容回退。iNES trainer
   在解析时装入 PRG RAM 的 `$7000-$71FF`。
-- mapper 状态：`Mapper::save_state/load_state` 序列化各自的 bank/IRQ/shift 字段，
+- mapper 状态：`MapperImpl::save_state/load_state` 序列化各自的 bank/IRQ/shift 字段，
   每个 mapper 有往返单元测试；完整机器状态封装在 C5 的 `state` 中。
 - MMC3 A12：每个可见/pre-render scanline 在渲染时产生一次有效上升（取决于
   `$2000` 模式与 8x16 精灵 tile LSB），通过 10-dot low filter 后 clock IRQ counter；`$2006/$2007`

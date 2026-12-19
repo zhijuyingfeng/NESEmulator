@@ -3,8 +3,12 @@
 //! Keeping the two address spaces distinct prevents accidentally passing a CPU
 //! address where a PPU address is expected (and vice versa).
 
+use serde::{Deserialize, Serialize};
+
 /// A 16-bit address on the CPU bus.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct CpuAddr(u16);
 
 impl CpuAddr {
@@ -52,7 +56,9 @@ impl From<CpuAddr> for u16 {
 }
 
 /// A 14-bit address on the PPU bus (stored in a `u16`).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct PpuAddr(u16);
 
 impl PpuAddr {

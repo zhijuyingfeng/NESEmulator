@@ -5,8 +5,10 @@
 
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 
+use serde::{Deserialize, Serialize};
+
 /// Pressed buttons for one standard NES controller.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Buttons(u8);
 
 impl Buttons {

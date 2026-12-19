@@ -1,10 +1,12 @@
 //! Video framebuffer produced by the emulator core.
 
+use serde::{Deserialize, Serialize};
+
 /// A complete 256x240 RGBA8 frame, rows top to bottom.
 ///
 /// Pixel layout is `[R, G, B, A]` per pixel, row-major. The frontend is
 /// responsible for scaling and any post-processing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
     pixels: Vec<u8>,
 }

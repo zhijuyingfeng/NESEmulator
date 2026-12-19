@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod tests;
 
+use serde::{Deserialize, Serialize};
+
 const LENGTH_TABLE: [u8; 32] = [
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22,
     192, 24, 72, 26, 16, 28, 32, 30,
@@ -28,7 +30,7 @@ const PULSE_DUTY: [[u8; 8]; 4] = [
     [1, 0, 0, 1, 1, 1, 1, 1],
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Envelope {
     start: bool,
     divider: u8,
@@ -66,7 +68,7 @@ impl Envelope {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pulse {
     enabled: bool,
     is_first: bool,
@@ -196,7 +198,7 @@ impl Pulse {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Triangle {
     enabled: bool,
     control: u8,
@@ -281,7 +283,7 @@ impl Triangle {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Noise {
     enabled: bool,
     control: u8,
@@ -366,7 +368,7 @@ impl Noise {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Dmc {
     enabled: bool,
     irq_enable: bool,
@@ -511,7 +513,7 @@ impl Dmc {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct FrameCounter {
     mode5: bool,
     inhibit: bool,
@@ -581,7 +583,7 @@ impl FrameCounter {
 }
 
 /// Ricoh 2A03 audio processing unit.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Apu {
     cpu_clock_hz: u32,
     sample_rate: u32,
@@ -708,6 +710,15 @@ impl Apu {
     /// Move all generated samples into `out`.
     pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
         out.append(&mut self.buffer);
+    }
+
+    pub(crate) fn is_valid_state(&self) -> bool {
+        self.cpu_clock_hz > 0
+            && self.sample_rate > 0
+            && self.pulse1.duty_step <= 7
+            && self.pulse2.duty_step <= 7
+            && self.triangle.step <= 31
+            && self.dmc.bits_remaining <= 8
     }
 
     /// Advance the APU by one CPU cycle.

@@ -11,6 +11,7 @@ mod tests;
 use crate::address::CpuAddr;
 use crate::bus::Bus;
 use opcodes::{AddrMode, Mnemonic, OPCODES, Op};
+use serde::{Deserialize, Serialize};
 
 const FLAG_CARRY: u8 = 0x01;
 const FLAG_ZERO: u8 = 0x02;
@@ -22,7 +23,7 @@ const FLAG_OVERFLOW: u8 = 0x40;
 const FLAG_NEGATIVE: u8 = 0x80;
 
 /// Ricoh 2A03 CPU state.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cpu {
     a: u8,
     x: u8,

@@ -1,7 +1,9 @@
 //! Region timing models for NES hardware.
 
+use serde::{Deserialize, Serialize};
+
 /// The timing region of the emulated console.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Region {
     /// NTSC (Japan/US), the default.
     #[default]
@@ -21,6 +23,33 @@ impl Region {
             Self::Dendy => 1_773_448,
         }
     }
+
+    /// PPU dots per CPU cycle as a `(numerator, denominator)` pair.
+    pub const fn ppu_dots_per_cpu_cycle(self) -> (u32, u32) {
+        match self {
+            Self::Ntsc | Self::Dendy => (3, 1),
+            Self::Pal => (16, 5),
+        }
+    }
+
+    /// Number of PPU scanlines in a frame.
+    pub const fn scanlines_per_frame(self) -> u16 {
+        match self {
+            Self::Ntsc => 262,
+            Self::Pal | Self::Dendy => 312,
+        }
+    }
+
+    /// Whether rendering-enabled odd frames skip the pre-render dot 340.
+    pub const fn odd_frame_skip(self) -> bool {
+        matches!(self, Self::Ntsc)
+    }
+
+    /// PPU dot clock derived from the CPU clock and dot ratio.
+    pub const fn ppu_clock_hz(self) -> u32 {
+        let (num, den) = self.ppu_dots_per_cpu_cycle();
+        self.cpu_clock_hz() * num / den
+    }
 }
 
 #[cfg(test)]
@@ -37,5 +66,17 @@ mod tests {
         assert_eq!(Region::Ntsc.cpu_clock_hz(), 1_789_773);
         assert_eq!(Region::Pal.cpu_clock_hz(), 1_662_607);
         assert_eq!(Region::Dendy.cpu_clock_hz(), 1_773_448);
+        assert_eq!(Region::Ntsc.ppu_dots_per_cpu_cycle(), (3, 1));
+        assert_eq!(Region::Pal.ppu_dots_per_cpu_cycle(), (16, 5));
+        assert_eq!(Region::Dendy.ppu_dots_per_cpu_cycle(), (3, 1));
+        assert_eq!(Region::Ntsc.scanlines_per_frame(), 262);
+        assert_eq!(Region::Pal.scanlines_per_frame(), 312);
+        assert_eq!(Region::Dendy.scanlines_per_frame(), 312);
+        assert!(Region::Ntsc.odd_frame_skip());
+        assert!(!Region::Pal.odd_frame_skip());
+        assert!(!Region::Dendy.odd_frame_skip());
+        assert_eq!(Region::Ntsc.ppu_clock_hz(), 5_369_319);
+        assert_eq!(Region::Pal.ppu_clock_hz(), 5_320_342);
+        assert_eq!(Region::Dendy.ppu_clock_hz(), 5_320_344);
     }
 }

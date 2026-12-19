@@ -8,19 +8,20 @@ use crate::address::{CpuAddr, PpuAddr};
 use crate::apu::Apu;
 use crate::buttons::Buttons;
 use crate::cartridge::Cartridge;
-use crate::error::RomError;
+use crate::error::{RomError, StateError};
 use crate::frame::Frame;
 use crate::mapper::{self, Mapper};
 use crate::ppu::Ppu;
 use crate::region::Region;
+use serde::{Deserialize, Serialize};
 
 /// Size of the NES internal CPU RAM.
 pub const RAM_SIZE: usize = 0x800;
 /// Mask for the 11-bit internal RAM address.
 const RAM_MASK: usize = RAM_SIZE - 1;
 
-#[derive(Debug, Clone)]
-struct Controller {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Controller {
     buttons: Buttons,
     strobe: bool,
     shift: u8,
@@ -70,10 +71,32 @@ pub struct Bus {
     ppu: Ppu,
     apu: Apu,
     oam_dma: Option<u8>,
+    ppu_rate_num: u32,
+    ppu_rate_den: u32,
+    ppu_dot_accumulator: u32,
     #[cfg(test)]
     pub(crate) read_log: Vec<CpuAddr>,
     #[cfg(test)]
     pub(crate) write_log: Vec<(CpuAddr, u8)>,
+}
+
+/// Serializable snapshot of all bus-owned state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct BusState {
+    pub(crate) ram: Vec<u8>,
+    pub(crate) controllers: [Controller; 2],
+    pub(crate) open_bus: u8,
+    pub(crate) ppu: Ppu,
+    pub(crate) apu: Apu,
+    pub(crate) oam_dma: Option<u8>,
+    pub(crate) mapper_state: Vec<u8>,
+    pub(crate) prg_ram: Vec<u8>,
+    pub(crate) chr_mem: Vec<u8>,
+    pub(crate) ppu_rate_num: u32,
+    pub(crate) ppu_rate_den: u32,
+    pub(crate) ppu_dot_accumulator: u32,
+    pub(crate) mapper: u16,
+    pub(crate) prg_rom_fingerprint: u64,
 }
 
 impl Bus {
@@ -89,6 +112,9 @@ impl Bus {
             ppu: Ppu::new(),
             apu: Apu::default(),
             oam_dma: None,
+            ppu_rate_num: 3,
+            ppu_rate_den: 1,
+            ppu_dot_accumulator: 0,
             #[cfg(test)]
             read_log: Vec::new(),
             #[cfg(test)]
@@ -180,9 +206,14 @@ impl Bus {
             apu,
             mapper,
             cartridge,
+            ppu_rate_num,
+            ppu_rate_den,
+            ppu_dot_accumulator,
             ..
         } = self;
-        for _ in 0..3 {
+        *ppu_dot_accumulator += *ppu_rate_num;
+        while *ppu_dot_accumulator >= *ppu_rate_den {
+            *ppu_dot_accumulator -= *ppu_rate_den;
             ppu.tick(mapper.as_mut(), cartridge);
         }
         apu.tick_cpu_cycle();
@@ -255,6 +286,7 @@ impl Bus {
         self.ppu.reset();
         self.apu.reset();
         self.oam_dma = None;
+        self.ppu_dot_accumulator = 0;
     }
 
     fn ppu_register_read(&mut self, addr: CpuAddr) -> u8 {
@@ -296,10 +328,80 @@ impl Bus {
         self.apu.configure(region.cpu_clock_hz(), sample_rate);
     }
 
+    /// Select the PPU/CPU clock ratio and frame scanline count for a region.
+    pub fn configure_region(&mut self, region: Region) {
+        let (num, den) = region.ppu_dots_per_cpu_cycle();
+        self.ppu_rate_num = num;
+        self.ppu_rate_den = den;
+        self.ppu_dot_accumulator = 0;
+        self.ppu
+            .configure_scanlines(region.scanlines_per_frame(), region.odd_frame_skip());
+    }
+
     /// Append audio samples generated since the previous call.
     pub fn drain_audio(&mut self, out: &mut Vec<f32>) {
         self.apu.drain_audio(out);
     }
+
+    pub(crate) fn save_state(&self) -> BusState {
+        BusState {
+            ram: self.ram.to_vec(),
+            controllers: self.controllers.clone(),
+            open_bus: self.open_bus,
+            ppu: self.ppu.clone(),
+            apu: self.apu.clone(),
+            oam_dma: self.oam_dma,
+            mapper_state: self.mapper.save_state(),
+            prg_ram: self.cartridge.prg_ram().to_vec(),
+            chr_mem: self.cartridge.chr().to_vec(),
+            ppu_rate_num: self.ppu_rate_num,
+            ppu_rate_den: self.ppu_rate_den,
+            ppu_dot_accumulator: self.ppu_dot_accumulator,
+            mapper: self.cartridge.mapper(),
+            prg_rom_fingerprint: prg_rom_fingerprint(self.cartridge.prg_rom()),
+        }
+    }
+
+    pub(crate) fn load_state(&mut self, state: BusState) -> Result<(), StateError> {
+        if state.ram.len() != RAM_SIZE
+            || state.prg_ram.len() != self.cartridge.prg_ram().len()
+            || state.chr_mem.len() != self.cartridge.chr().len()
+            || state.ppu_rate_num == 0
+            || state.ppu_rate_den == 0
+            || state.mapper != self.cartridge.mapper()
+            || state.prg_rom_fingerprint != prg_rom_fingerprint(self.cartridge.prg_rom())
+            || !state.ppu.is_valid_state()
+            || !state.apu.is_valid_state()
+        {
+            return Err(StateError::Corrupt);
+        }
+        // Load into a fresh mapper first so a corrupt mapper payload leaves the
+        // live machine unchanged.
+        let mut mapper = mapper::create(&self.cartridge).map_err(|_| StateError::Corrupt)?;
+        mapper.load_state(&state.mapper_state)?;
+        self.ram.copy_from_slice(&state.ram);
+        self.controllers = state.controllers;
+        self.open_bus = state.open_bus;
+        self.ppu = state.ppu;
+        self.apu = state.apu;
+        self.oam_dma = state.oam_dma;
+        self.cartridge.prg_ram_mut().copy_from_slice(&state.prg_ram);
+        self.cartridge.chr_mut().copy_from_slice(&state.chr_mem);
+        self.ppu_rate_num = state.ppu_rate_num;
+        self.ppu_rate_den = state.ppu_rate_den;
+        self.ppu_dot_accumulator = state.ppu_dot_accumulator;
+        self.mapper = mapper;
+        Ok(())
+    }
+}
+
+fn prg_rom_fingerprint(prg: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in prg {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 #[cfg(test)]

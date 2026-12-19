@@ -1,6 +1,72 @@
 //! Save-state serialization and determinism helpers.
 //!
-//! The versioned save-state format is introduced in phase C5; see
-//! `Emulator::save_state` and `Emulator::load_state`. In C0 those methods are
-//! explicit stubs so the public API is stable before the state layout is
-//! finalized.
+//! The public API is `Emulator::save_state` / `Emulator::load_state`. The byte
+//! stream starts with a magic/version envelope, followed by a postcard payload
+//! containing the complete CPU, bus, PPU, APU, mapper, controller and memory
+//! state. Version 1 predates configuration storage and is migrated by filling
+//! the destination emulator's configuration; version 2 is the current format.
+
+use crate::bus::BusState;
+use crate::cpu::Cpu;
+use crate::emulator::EmulatorConfig;
+use crate::error::StateError;
+use serde::{Deserialize, Serialize};
+
+const MAGIC: [u8; 4] = *b"NSSV";
+
+/// Current save-state payload version.
+pub(crate) const STATE_VERSION: u32 = 2;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SaveStateV2 {
+    pub(crate) config: EmulatorConfig,
+    pub(crate) cpu: Cpu,
+    pub(crate) bus: BusState,
+}
+
+/// Legacy version 1 snapshot. It stored the machine but not the emulator
+/// configuration; migration fills the configuration from the destination
+/// emulator.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SaveStateV1 {
+    pub(crate) cpu: Cpu,
+    pub(crate) bus: BusState,
+}
+
+/// Serialize a complete machine state with the version envelope.
+pub(crate) fn encode(state: &SaveStateV2) -> Vec<u8> {
+    let payload = postcard::to_allocvec(state).expect("save-state serialization");
+    let mut bytes = Vec::with_capacity(8 + payload.len());
+    bytes.extend_from_slice(&MAGIC);
+    bytes.extend_from_slice(&STATE_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    bytes
+}
+
+/// Decode a save state, dispatching by the envelope version.
+pub(crate) fn decode(
+    bytes: &[u8],
+    current_config: EmulatorConfig,
+) -> Result<SaveStateV2, StateError> {
+    if bytes.len() < 8 {
+        return Err(StateError::InvalidFormat);
+    }
+    if bytes[..4] != MAGIC {
+        return Err(StateError::InvalidFormat);
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let payload = &bytes[8..];
+    match version {
+        STATE_VERSION => postcard::from_bytes(payload).map_err(|_| StateError::Corrupt),
+        1 => {
+            let legacy: SaveStateV1 =
+                postcard::from_bytes(payload).map_err(|_| StateError::Corrupt)?;
+            Ok(SaveStateV2 {
+                config: current_config,
+                cpu: legacy.cpu,
+                bus: legacy.bus,
+            })
+        }
+        other => Err(StateError::UnsupportedVersion(other)),
+    }
+}

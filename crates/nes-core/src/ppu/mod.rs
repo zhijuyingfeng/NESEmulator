@@ -13,13 +13,14 @@ use crate::address::PpuAddr;
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::frame::Frame;
 use crate::mapper::Mapper;
+use serde::{Deserialize, Serialize};
 
 const OAM_SIZE: usize = 256;
 const PALETTE_SIZE: usize = 32;
 const VRAM_SIZE: usize = 0x1000;
 
 /// A sprite selected for the current scanline.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
 struct SpriteSlot {
     x: u8,
     attr: u8,
@@ -29,13 +30,13 @@ struct SpriteSlot {
 }
 
 /// Ricoh 2C02 PPU state.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ppu {
     control: u8,
     mask: u8,
     status: u8,
     oam_addr: u8,
-    oam: [u8; OAM_SIZE],
+    oam: Box<[u8]>,
     palette: [u8; PALETTE_SIZE],
     vram: Box<[u8]>,
     v: u16,
@@ -59,6 +60,8 @@ pub struct Ppu {
     sprite_a12: [bool; 8],
     cycle: u64,
     a12: bool,
+    scanlines_per_frame: u16,
+    odd_frame_skip: bool,
 }
 
 impl Ppu {
@@ -69,7 +72,7 @@ impl Ppu {
             mask: 0,
             status: 0,
             oam_addr: 0,
-            oam: [0; OAM_SIZE],
+            oam: vec![0; OAM_SIZE].into_boxed_slice(),
             palette: [0; PALETTE_SIZE],
             vram: vec![0; VRAM_SIZE].into_boxed_slice(),
             v: 0,
@@ -93,12 +96,38 @@ impl Ppu {
             sprite_a12: [false; 8],
             cycle: 0,
             a12: false,
+            scanlines_per_frame: 262,
+            odd_frame_skip: true,
         }
     }
 
     /// Reset all PPU state.
     pub fn reset(&mut self) {
+        let scanlines = self.scanlines_per_frame;
+        let odd_frame_skip = self.odd_frame_skip;
         *self = Self::new();
+        self.scanlines_per_frame = scanlines;
+        self.odd_frame_skip = odd_frame_skip;
+    }
+
+    /// Configure the number of scanlines per frame (262 NTSC, 312 PAL/Dendy).
+    pub(crate) fn configure_scanlines(&mut self, scanlines: u16, odd_frame_skip: bool) {
+        self.scanlines_per_frame = scanlines.max(240);
+        self.odd_frame_skip = odd_frame_skip;
+    }
+
+    fn pre_render_scanline(&self) -> u16 {
+        self.scanlines_per_frame.saturating_sub(1)
+    }
+
+    pub(crate) fn is_valid_state(&self) -> bool {
+        self.oam.len() == OAM_SIZE
+            && self.vram.len() == VRAM_SIZE
+            && self.frame.pixels().len() == Frame::BYTE_LEN
+            && self.scanlines_per_frame >= 240
+            && self.scanline < self.scanlines_per_frame
+            && self.dot <= 340
+            && self.sprite_count <= self.sprites.len()
     }
 
     /// Advance one PPU dot.
@@ -114,7 +143,7 @@ impl Ppu {
                 self.update_nmi();
             }
         }
-        if self.scanline == 261 && self.dot == 1 {
+        if self.scanline == self.pre_render_scanline() && self.dot == 1 {
             self.status &= !0xE0;
             self.update_nmi();
         }
@@ -126,12 +155,14 @@ impl Ppu {
             self.render_pixel(mapper, cart);
         }
 
-        if rendering_enabled && (self.scanline < 240 || self.scanline == 261) {
+        if rendering_enabled && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
+        {
             if self.dot == 256 {
                 self.increment_y();
             } else if self.dot == 257 {
                 self.copy_horizontal();
-            } else if self.scanline == 261 && (280..=304).contains(&self.dot) {
+            } else if self.scanline == self.pre_render_scanline() && (280..=304).contains(&self.dot)
+            {
                 self.copy_vertical();
             }
             if (257..=320).contains(&self.dot) {
@@ -139,8 +170,11 @@ impl Ppu {
                 self.oam_addr = 0;
             }
         }
-        if rendering_enabled && (self.scanline < 240 || self.scanline == 261) && self.dot == 257 {
-            let next_line = if self.scanline == 261 {
+        if rendering_enabled
+            && (self.scanline < 240 || self.scanline == self.pre_render_scanline())
+            && self.dot == 257
+        {
+            let next_line = if self.scanline == self.pre_render_scanline() {
                 0
             } else {
                 self.scanline + 1
@@ -159,7 +193,9 @@ impl Ppu {
 
     fn a12_level(&self) -> bool {
         let rendering_enabled = self.mask & 0x18 != 0;
-        if !rendering_enabled || !(self.scanline < 240 || self.scanline == 261) {
+        if !rendering_enabled
+            || !(self.scanline < 240 || self.scanline == self.pre_render_scanline())
+        {
             // Outside active rendering the PPU address is driven by v, which
             // is how MMC3 test ROMs manually clock A12 via $2006/$2007.
             return self.v & 0x1000 != 0;
@@ -214,7 +250,12 @@ impl Ppu {
     fn advance_dot(&mut self, rendering_enabled: bool) {
         // On odd frames the pre-render scanline is one dot shorter when
         // rendering is enabled (dot 340 is skipped).
-        if self.scanline == 261 && self.dot == 339 && self.odd_frame && rendering_enabled {
+        if self.scanline == self.pre_render_scanline()
+            && self.dot == 339
+            && self.odd_frame
+            && rendering_enabled
+            && self.odd_frame_skip
+        {
             self.dot = 0;
             self.scanline = 0;
             self.odd_frame = !self.odd_frame;
@@ -224,7 +265,7 @@ impl Ppu {
         self.dot += 1;
         if self.dot >= 341 {
             self.dot = 0;
-            if self.scanline >= 261 {
+            if self.scanline >= self.pre_render_scanline() {
                 self.scanline = 0;
                 self.odd_frame = !self.odd_frame;
             } else {

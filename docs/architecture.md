@@ -1,6 +1,6 @@
 # 架构
 
-> 状态：C4 已实现（在 C3 基础上加入 UxROM、CNROM、MMC1、MMC3、A12/IRQ 与 mapper 状态序列化）。
+> 状态：C5 已实现（加入区域调度、完整版本化存档/读档、迁移与 core v0.1 验收）。
 > 范围与阶段见 [技术选型](./tech-selection.md) 和 [演进路线图](./roadmap.md)。
 
 ```text
@@ -13,12 +13,12 @@ nes-core（纯 Rust，无平台依赖）
 依赖方向固定为 `nes-core → nes-headless / nes-app → platforms/*`；核心没有窗口、
 音频设备、文件系统或 UI 依赖（`#![forbid(unsafe_code)]`）。
 
-## 核心模块（C4）
+## 核心模块（C5）
 
 | 模块 | 职责 | 状态 |
 |---|---|---|
 | `address` | `CpuAddr` / `PpuAddr` 地址 newtype | 完成 |
-| `region` | `Region`（NTSC/PAL/Dendy）与 CPU 时钟常量 | 类型与时钟常量已完成；PPU 区域时序在 C5 接入 |
+| `region` | `Region`（NTSC/PAL/Dendy）：CPU 时钟、PPU/CPU dot 比例、scanline 数、odd-frame skip | 完成（APU 内部 rate/frame 表仍为 NTSC，见 C5 限制） |
 | `buttons` | 手柄按键位图（A/B/Select/Start/Up/Down/Left/Right） | 完成 |
 | `frame` | 256×240 RGBA8 帧缓冲 | 完成（由 PPU 每帧填充） |
 | `cartridge` | iNES/NES 2.0 文件头解析、PRG/CHR、trainer、镜像、NES 2.0 PRG RAM/NVRAM 大小 | 完成（trainer 写入 PRG RAM `$7000`；部分扩展字段仍未使用） |
@@ -28,13 +28,13 @@ nes-core（纯 Rust，无平台依赖）
 | `mapper::cnrom` | CNROM：8 KiB CHR bank、固定 PRG | 完成（未实现 bus conflicts） |
 | `mapper::mmc3` | MMC3：PRG/CHR banking、镜像、PRG RAM protect、A12 扫描线 IRQ | 完成（已知子周期差异见“Mapper 已知限制”） |
 | `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄、PPU 寄存器窗口、OAM/DMC DMA 钩子、APU 与 mapper IRQ、mapper 路由 | 完成 |
-| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | CPU/PPU/APU 已接入；`run_frame` 运行到 VBlank |
+| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | 完成；`run_frame` 运行到 VBlank，存档恢复配置与完整状态 |
 | `cpu` | 2A03：256 个 opcode、寄存器/标志、周期计数、BRK/NMI/IRQ/Reset | 完成（nestest 8,991/8,991） |
-| `ppu` | PPU 2C02：寄存器、Loopy 滚动、nametable/调色板、背景/精灵、VBlank/NMI、sprite 0、OAM DMA | 完成（已知边界见“PPU 已知限制”） |
+| `ppu` | PPU 2C02：寄存器、Loopy 滚动、nametable/调色板、背景/精灵、VBlank/NMI、sprite 0、OAM DMA、A12、区域几何 | 完成（已知边界见“PPU 已知限制”） |
 | `apu` | APU 2A03：双脉冲、三角、噪声、DMC、length/envelope/sweep、frame counter、混音、采样 | 完成（已知边界见“APU 已知限制”） |
-| `state` | 存档格式 | 占位（C5） |
+| `state` | 版本化存档信封、完整机器状态、v1→v2 迁移 | 完成 |
 
-## 公开 API（C4）
+## 公开 API（C5 / core v0.1）
 
 ```rust
 pub struct EmulatorConfig { pub region: Region, pub sample_rate: u32 }
@@ -46,15 +46,15 @@ impl Emulator {
     pub fn step_instruction(&mut self);                // 执行一条 CPU 指令
     pub fn drain_audio(&mut self, out: &mut Vec<f32>);  // 追加自上次调用以来的 f32 采样
     pub fn set_buttons(&mut self, port: u8, buttons: Buttons);
-    pub fn save_state(&self) -> Vec<u8>;               // 空缓冲（C5）
-    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError>; // NotImplemented（C5）
+    pub fn save_state(&self) -> Vec<u8>;               // 版本化完整状态
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError>; // 恢复状态与配置
 }
 ```
 
 此外提供只读的 `config()` / `cartridge()` / `cpu()` / `bus()`，以及调试/测试用的
 `cpu_mut()` / `bus_mut()`；前端和日志工具不直接依赖内部字段。
 
-## CPU 地址空间（C4）
+## CPU 地址空间（C5）
 
 | 范围 | 行为 |
 |---|---|
@@ -159,6 +159,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   load/reload 时序仍为近似。
 - 三角 timer 重载 period 值（P+1 CPU cycle 步进）；噪声/DMC 表值即完整 CPU 周期，
   重载 period-1；均未做逐周期 jitter 修正；DMC 与非线性和混音表为常用公式实现。
+- 区域：APU 的 CPU 时钟/采样率使用 `Region`，但噪声/DMC period 表、frame counter
+  阈值和 DMC 采样速率仍为 NTSC 数据；PAL/Dendy 音频未做逐项验证。
 
 ## 卡带与 Mapper（C4）
 
@@ -197,11 +199,51 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - MMC1 上电/复位 control 从 iNES header mirroring 初始化（PRG mode 3、CHR mode 0），
   而不是完全复现芯片随机上电状态；串行端口 5 次写入和 bit7 reset 已实现。
 
+## 区域时序（C5）
+
+| Region | CPU clock | PPU dots / CPU cycle | scanlines / frame | odd-frame skip | PPU clock |
+|---|---:|---:|---:|---|---:|
+| NTSC | 1,789,773 Hz | 3/1 | 262 | yes | 5,369,319 Hz |
+| PAL | 1,662,607 Hz | 16/5 | 312 | no | 5,320,342 Hz |
+| Dendy | 1,773,448 Hz | 3/1 | 312 | no | 5,320,344 Hz |
+
+- `region` 保存上述数据；`Bus` 用整数累加器按 CPU cycle 推进 PPU（PAL 每 5 个 CPU
+  cycle 推进 16 个 PPU dot），`Ppu` 使用配置的 scanline 数，预渲染行为最后一
+  scanline；`odd_frame_skip` 只对 NTSC 生效。
+- APU 的 CPU 时钟和采样率来自 `region`；但噪声/DMC period 表和 frame counter
+  阈值仍使用 NTSC 常量。NTSC 是完整验证目标；PAL/Dendy 已通过同一常量接口接入
+  调度与几何，未做外部 ROM 逐项验证。
+
+## 存档与读档（C5）
+
+- 字节流格式：4 字节 magic `NSSV`、4 字节 little-endian version（当前 `2`）、
+  postcard 编码的 payload。payload 包含 `EmulatorConfig`、完整 `Cpu` 和
+  `BusState`：2 KiB RAM、手柄、open bus、PPU（含 framebuffer、OAM、VRAM、调色板、
+  scroll、A12/IRQ 相位与 PPU cycle）、APU（含所有通道、frame counter、DMC DMA 状态、
+  音频缓冲、滤波器状态和采样累加器）、mapper 状态、PRG RAM、CHR 内存、PPU/CPU
+  时钟比例和 dot 累加器。
+- `Mapper::save_state/load_state` 提供每个 mapper 的寄存器/IRQ/shift 状态。
+  `Ppu::cycle` 与 mapper 内的绝对 PPU-cycle 时间戳一起存档，保证 MMC3 A12/IRQ
+  在恢复后时序一致。
+- 版本迁移：version 1 是未保存 `EmulatorConfig` 的旧格式，迁移时使用目标
+  emulator 当前配置补齐；当前 version 2 直接携带并恢复配置。未知版本返回
+  `StateError::UnsupportedVersion`。
+- 校验与恢复：magic/payload 错误分别返回 `InvalidFormat`/`Corrupt`；加载前检查
+  PRG 长度、CHR 长度、mapper 编号、PRG ROM FNV 指纹、PPU/APU 状态有效性，并在
+  新的 mapper 实例上验证 mapper 状态后才替换 live state。`load_state` 会恢复
+  保存的 region/sample rate 配置。
+- 确定性：`save → load → 运行 N 帧` 与直接继续 N 帧的最终帧哈希、全部音频采样
+  和 CPU cycle 相同；随机字节存档模糊测试不 panic；v1 迁移、错误信封与错误
+  ROM 指纹均有单元测试。
+
 ## 确定性与 open bus
 
 - 核心是单线程状态机：不使用系统时间、线程、随机数或网络。
 - 每次 CPU 读/写都更新 open-bus 锁存器；未映射地址返回该值。
 - `Emulator::reset` 复位手柄、mapper 和 open bus，保留内部 RAM（与硬件一致）。
+- 帧边界由 `run_frame` 返回；音频采样由 `sample_rate` 与区域 CPU 时钟的整数
+  累加器生成，`drain_audio` 负责取走。前端 pacing 不属于 core。
+- core v0.1 对外 API 在本阶段冻结；`docs/core-v0.1.md` 汇总验收结果与已记录差异。
 
 ## 无头工具
 
@@ -230,7 +272,8 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
   标志/周期/BRK/NMI/IRQ、PPU 寄存器/调色板镜像/VBlank/NMI/背景渲染/sprite 0、
   背景 palette hack、OAMADDR 归零、滚动/裁剪、奇数帧跳帧、OAM DMA、NMI 运行帧、
   合成背景帧哈希、APU 通道/IRQ/混音/采样/WAV、NROM/MMC1/UxROM/CNROM/MMC3 banking
-  与镜像、A12/IRQ、PRG RAM/trainer、mapper 状态往返与 API 行为。
+  与镜像、A12/IRQ、PRG RAM/trainer、mapper 状态往返、区域时序/分数 dot 调度、
+  完整存档/读档、帧/音频哈希确定性、v1→v2 迁移、存档模糊测试与 API 行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
   二进制，校验 PPM 输出、nestest 匹配/不匹配与错误路径）。
 - CI 在 `.github/workflows/ci.yml`：
@@ -248,7 +291,8 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
 - 更完整的 PPU ROM 测试结果（含未在 CI 运行的项）记录在 [ppu-tests.md](./ppu-tests.md)。
 - APU 测试记录与已知差异见 [apu-tests.md](./apu-tests.md)。
 - Mapper ROM 测试记录与已知差异见 [mapper-tests.md](./mapper-tests.md)。
+- core v0.1 验收矩阵与全部已记录差异见 [core-v0.1.md](./core-v0.1.md)。
 
 ## 下一阶段入口
 
-- C5：`state` 序列化及确定性回归。
+- F0：SDL3 + egui 桌面前端；core v0.1 API 已冻结。

@@ -76,23 +76,37 @@ impl Mapper for Mmc1 {
         let prg = cart.prg_rom();
         let banks = (prg.len() / 0x4000).max(1);
         let mode = (self.control >> 2) & 0x03;
+        // SUROM/SXROM boards with 512 KiB PRG and <=8 KiB CHR use CHR bank 0
+        // bit 4 as PRG A18, selecting one of two 256 KiB halves. The fixed
+        // windows are relative to the selected half.
+        let outer = banks > 16 && cart.chr().len() <= 0x2000;
+        let half_banks = if outer { 16 } else { banks };
+        let base = if outer && self.chr0 & 0x10 != 0 {
+            16
+        } else {
+            0
+        };
         let bank = match mode {
             0 | 1 => {
-                let base = usize::from(self.prg_bank & 0x0E);
-                if addr.get() < 0xC000 { base } else { base + 1 }
+                let local = usize::from(self.prg_bank & 0x0E);
+                if addr.get() < 0xC000 {
+                    base + local
+                } else {
+                    base + local + 1
+                }
             }
             2 => {
                 if addr.get() < 0xC000 {
-                    0
+                    base
                 } else {
-                    usize::from(self.prg_bank & 0x0F)
+                    base + usize::from(self.prg_bank & 0x0F)
                 }
             }
             _ => {
                 if addr.get() < 0xC000 {
-                    usize::from(self.prg_bank & 0x0F)
+                    base + usize::from(self.prg_bank & 0x0F)
                 } else {
-                    banks - 1
+                    base + half_banks - 1
                 }
             }
         } % banks;
@@ -183,7 +197,10 @@ impl Mapper for Mmc1 {
         self.chr1 = bytes[2] & 0x1F;
         self.prg_bank = bytes[3] & 0x1F;
         self.shift = bytes[4] & 0x1F;
-        self.shift_count = bytes[5].min(5);
+        if bytes[5] > 4 {
+            return Err(StateError::Corrupt);
+        }
+        self.shift_count = bytes[5];
         Ok(())
     }
 }
@@ -289,5 +306,27 @@ mod tests {
         mapper.load_state(&saved).unwrap();
         assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(3));
         assert_eq!(mapper.load_state(&[0; 5]), Err(StateError::InvalidFormat));
+        let mut invalid = saved.clone();
+        invalid[5] = 5;
+        assert_eq!(mapper.load_state(&invalid), Err(StateError::Corrupt));
+    }
+
+    #[test]
+    fn surom_chr0_bit4_selects_the_outer_512k_prg_half() {
+        let mut cart = make_cart(32, 0); // 512 KiB PRG, 8 KiB CHR RAM
+        let mut mapper = Mmc1::new(cart.mirroring());
+        write_reg(&mut mapper, &mut cart, 0x8000, 0x0C); // PRG mode 3
+        write_reg(&mut mapper, &mut cart, 0xE000, 0);
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(0));
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0xC000), &mut cart), Some(15));
+
+        write_reg(&mut mapper, &mut cart, 0xA000, 0x10); // CHR0 bit 4 = PRG A18
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(16));
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0xC000), &mut cart), Some(31));
+
+        write_reg(&mut mapper, &mut cart, 0x8000, 0x08); // PRG mode 2
+        write_reg(&mut mapper, &mut cart, 0xE000, 3);
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0x8000), &mut cart), Some(16));
+        assert_eq!(mapper.cpu_read(CpuAddr::new(0xC000), &mut cart), Some(19));
     }
 }

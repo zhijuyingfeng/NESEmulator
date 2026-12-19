@@ -10,7 +10,7 @@
 仓库内单元测试覆盖：
 - NROM/MMC1/UxROM/CNROM/MMC3 的 PRG/CHR bank、镜像、PRG RAM、MMC3 protect；
 - MMC1 串行写入、bit7 reset、PRG 32/16 KiB 模式、CHR 8/4 KiB 模式；
-- MMC3 IRQ latch/reload/enable/ack、A12 8-dot low filter、IRQ 延迟与状态往返；
+- MMC3 IRQ latch/reload/enable/ack、A12 10-dot low filter、IRQ 延迟与状态往返；
 - NES 2.0 PRG RAM/NVRAM 大小、trainer 装入 `$7000`、单屏镜像映射；
 - 每个 mapper 的 `save_state/load_state` 往返和非法长度拒绝。
 
@@ -28,7 +28,8 @@ CI 的 `mapper-rom-tests` job 使用下列通过项：
 | `mmc3_test/4-scanline_timing.nes` | 4 | 300 | `$6000 = 0` |
 
 运行方式：`scripts/fetch-mapper-test-roms.sh` 与 `scripts/run-mapper-test-roms.sh`；
-全部通过时输出 `All mapper test ROMs passed.`。
+全部通过时输出 `All mapper test ROMs passed.`。运行脚本额外要求 `$6001/$6002` 为
+blargg 签名 `$DE/$B0`，避免 ROM 尚未开始就因 PRG RAM 默认 `$00` 而假通过。
 
 ## 额外手动验证（2026-12-19）
 
@@ -47,7 +48,7 @@ CI 的 `mapper-rom-tests` job 使用下列通过项：
 - `mmc3_test` v1：`1-clocking`、`2-details`、`3-A12_clocking`、
   `4-scanline_timing`、`5-MMC3` 全部通过；`6-MMC6` 在 alternate revision 断言
   （`IRQ shouldn't occur when reloading after counter normally reaches 0`）失败。
-- `mmc3_test_2`：1/2/3/4-scanline/5 通过；`6-MMC3_alt` 按设计 失败
+- `mmc3_test_2`：1/2/3/4-scanline/5 通过；`6-MMC3_alt` 按设计失败
   （alternate revision）。
 - 手动 A12 clock 测试（`$2006/$2007` 切换 bit 12）与 IRQ latch/reload/ack 测试通过；
   A12 low filter 使用 10 PPU dot（近似 three M2 falling edges），IRQ 输出延迟

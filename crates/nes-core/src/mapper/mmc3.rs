@@ -137,8 +137,9 @@ impl Mmc3 {
             self.irq_counter = self.irq_counter.wrapping_sub(1);
         }
         if self.irq_counter == 0 && self.irq_enabled {
-            // The MMC3's /IRQ output trails the counter reaching zero by one
-            // CPU cycle (three PPU dots).
+            // The MMC3's /IRQ output trails the counter reaching zero; the
+            // observed PPU/CPU fetch-phase alignment requires a 6-dot
+            // deferral for the scanline timing ROMs.
             self.irq_assert_cycle = Some(ppu_cycle.saturating_add(IRQ_OUTPUT_DELAY));
         }
     }
@@ -446,7 +447,7 @@ mod tests {
         assert!(!mapper.irq_line_at(500));
         assert!(mapper.irq_line_at(500 + IRQ_OUTPUT_DELAY));
 
-        // A12 low shorter than 8 PPU cycles is filtered out.
+        // A12 low shorter than 10 PPU cycles is filtered out.
         mapper.cpu_write(CpuAddr::new(0xC000), 5, &mut cart);
         mapper.cpu_write(CpuAddr::new(0xC001), 0, &mut cart);
         mapper.cpu_write(CpuAddr::new(0xE000), 0, &mut cart);

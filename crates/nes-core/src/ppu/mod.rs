@@ -56,6 +56,7 @@ pub struct Ppu {
     line_fine_x: u8,
     sprites: [SpriteSlot; 8],
     sprite_count: usize,
+    sprite_a12: [bool; 8],
     cycle: u64,
     a12: bool,
 }
@@ -89,6 +90,7 @@ impl Ppu {
             line_fine_x: 0,
             sprites: [SpriteSlot::default(); 8],
             sprite_count: 0,
+            sprite_a12: [false; 8],
             cycle: 0,
             a12: false,
         }
@@ -137,6 +139,14 @@ impl Ppu {
                 self.oam_addr = 0;
             }
         }
+        if rendering_enabled && (self.scanline < 240 || self.scanline == 261) && self.dot == 257 {
+            let next_line = if self.scanline == 261 {
+                0
+            } else {
+                self.scanline + 1
+            };
+            self.sprite_a12 = self.sprite_tables_for_line(next_line as i16);
+        }
 
         let a12 = self.a12_level();
         if a12 != self.a12 {
@@ -159,11 +169,46 @@ impl Ppu {
         } else if (321..=336).contains(&self.dot) {
             ((self.dot - 321) % 8, self.control & 0x10 != 0)
         } else if (257..=320).contains(&self.dot) {
-            ((self.dot - 257) % 8, self.control & 0x08 != 0)
+            let slot = usize::from((self.dot - 257) / 8);
+            ((self.dot - 257) % 8, self.sprite_a12[slot])
         } else {
             return false;
         };
         phase >= 4 && table_high
+    }
+
+    fn sprite_tables_for_line(&self, line: i16) -> [bool; 8] {
+        let height: i16 = if self.control & 0x20 != 0 { 16 } else { 8 };
+        let default_table = if height == 16 {
+            // Unused secondary-OAM slots fetch tile $FF; in 8x16 mode its LSB
+            // selects pattern table $1000.
+            true
+        } else {
+            self.control & 0x08 != 0
+        };
+        let mut tables = [default_table; 8];
+        let first_sprite = usize::from(self.oam_addr) >> 2;
+        let mut count = 0usize;
+        for offset in 0..64usize {
+            let sprite_index = (first_sprite + offset) & 63;
+            let base = sprite_index * 4;
+            let y = i16::from(self.oam[base]);
+            let row = line - y - 1;
+            if row < 0 || row >= height {
+                continue;
+            }
+            if count >= 8 {
+                break;
+            }
+            let tile = self.oam[base + 1];
+            tables[count] = if height == 16 {
+                tile & 0x01 != 0
+            } else {
+                self.control & 0x08 != 0
+            };
+            count += 1;
+        }
+        tables
     }
 
     fn advance_dot(&mut self, rendering_enabled: bool) {

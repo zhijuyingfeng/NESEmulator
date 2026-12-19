@@ -22,7 +22,8 @@ run_one() {
         echo "[missing] ${name} (run scripts/fetch-mapper-test-roms.sh)" >&2
         return 1
     fi
-    if ! output="$("$BIN" --rom "$rom" --frames "$frames" --expect 0x6000=0x00 2>&1)"; then
+    if ! output="$("$BIN" --rom "$rom" --frames "$frames" \
+        --expect 0x6000=0x00 --expect 0x6001=0xDE --expect 0x6002=0xB0 2>&1)"; then
         echo "[fail]  ${name}" >&2
         printf '%s\n' "$output" | tail -3 >&2
         return 1

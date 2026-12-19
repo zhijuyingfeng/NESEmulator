@@ -166,7 +166,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - `Mapper` trait 每次访问都拿到 `&mut Cartridge`，因此 mapper 不需要共享所有权或
   内部可变性；`Nrom` 只做映射，不持有 ROM 数据。
 - mirroring 存在 mapper 中（`mapper.mirroring()`），供 PPU 使用；NROM 直接
-  采用头部声明并支持 `FourScreen`；MMC1/MMC3 可动态选择单屏/H/V/FourScreen。
+  采用头部声明并支持 `FourScreen`；MMC1 可动态选择单屏/H/V（FourScreen 由
+  header 固定）；MMC3 可动态切换 H/V（FourScreen 由 header 固定）。
 - 已实现的 mapper：
   - NROM (0)：16 KiB PRG 镜像或 32 KiB 直接映射，CHR ROM/RAM。
   - MMC1 (1)：5 位串行端口（地址 bits 14-13 选择寄存器）、PRG 32/16 KiB 模式、
@@ -182,7 +183,7 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - mapper 状态：`Mapper::save_state/load_state` 序列化各自的 bank/IRQ/shift 字段，
   每个 mapper 有往返单元测试；完整机器状态封装在 C5 的 `state` 中。
 - MMC3 A12：每个可见/pre-render scanline 在渲染时产生一次有效上升（取决于
-  `$2000` 模式），通过 8-dot low filter 后 clock IRQ counter；`$2006/$2007`
+  `$2000` 模式与 8x16 精灵 tile LSB），通过 10-dot low filter 后 clock IRQ counter；`$2006/$2007`
   手动 VRAM 访问在非渲染期间通过 `v` 的 bit 12 产生 A12 变化。
 
 ### Mapper 已知限制（C4 记录）

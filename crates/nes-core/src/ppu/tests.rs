@@ -110,6 +110,42 @@ fn one_screen_mirroring_maps_both_nametables_to_one_screen() {
 }
 
 #[test]
+fn sprite_a12_uses_8x16_tile_lsb_and_unused_slots() {
+    let (mut ppu, _mapper, _cart) = test_ppu();
+    ppu.control = 0x20; // 8x16 sprites, PPUCTRL bit3 clear
+    ppu.mask = 0x18;
+    ppu.oam_addr = 0;
+    for byte in ppu.oam.iter_mut() {
+        *byte = 0xFF;
+    }
+    ppu.oam[0] = 0; // sprite 0 on line 1
+    ppu.oam[1] = 1; // tile LSB = 1 -> pattern table $1000
+
+    let tables = ppu.sprite_tables_for_line(1);
+    assert!(tables[0]);
+    assert!(tables[1..].iter().all(|&table| table)); // unused slots fetch $FF
+    ppu.sprite_a12 = tables;
+    ppu.dot = 261; // sprite fetch slot 0, pattern fetch phase
+    assert!(ppu.a12_level());
+
+    // 8x16 sprites ignore PPUCTRL bit3 and use the sprite tile LSB.
+    ppu.control = 0x28;
+    ppu.oam[1] = 0;
+    let tables = ppu.sprite_tables_for_line(1);
+    assert!(!tables[0]);
+    ppu.sprite_a12 = tables;
+    assert!(!ppu.a12_level());
+
+    // 8x8 sprites use PPUCTRL bit3 for all eight fetch slots.
+    ppu.control = 0x08;
+    let tables = ppu.sprite_tables_for_line(1);
+    assert!(tables.iter().all(|&table| table));
+    ppu.control = 0x00;
+    let tables = ppu.sprite_tables_for_line(1);
+    assert!(tables.iter().all(|&table| !table));
+}
+
+#[test]
 fn renders_background_tile_and_palette() {
     let (mut ppu, mut mapper, mut cart) = test_ppu();
 

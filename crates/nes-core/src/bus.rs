@@ -159,7 +159,8 @@ impl Bus {
                 0x4014 => self.open_bus,
                 0x4016 => (self.open_bus & 0xFE) | self.controllers[0].read(),
                 0x4017 => (self.open_bus & 0xFE) | self.controllers[1].read(),
-                _ => self.apu_register_read(addr),
+                0x4015 => (self.open_bus & 0x20) | self.apu.read_status(),
+                _ => self.open_bus,
             },
             0x4020..=0xFFFF => self
                 .mapper
@@ -188,7 +189,12 @@ impl Bus {
                 }
                 _ => self.apu_register_write(addr, value),
             },
-            0x4020..=0xFFFF => self.mapper.cpu_write(addr, value, &mut self.cartridge),
+            0x4020..=0xFFFF => {
+                self.mapper.cpu_write(addr, value, &mut self.cartridge);
+                // A mapper write can change CHR banking or mirroring, which
+                // invalidates the PPU's per-line caches for the current line.
+                self.ppu.invalidate_line_cache();
+            }
         }
         self.open_bus = value;
     }
@@ -341,14 +347,6 @@ impl Bus {
             ..
         } = self;
         ppu.cpu_write(reg, value, mapper.as_mut(), cartridge);
-    }
-
-    fn apu_register_read(&mut self, addr: CpuAddr) -> u8 {
-        if addr.get() == 0x4015 {
-            self.apu.read_status()
-        } else {
-            self.open_bus
-        }
     }
 
     fn apu_register_write(&mut self, addr: CpuAddr, value: u8) {
@@ -650,5 +648,43 @@ mod tests {
         let mut bus = test_bus(1, 0);
         bus.cpu_write(CpuAddr::new(0x4014), 0x02);
         assert_eq!(bus.open_bus(), 0x02);
+    }
+}
+
+#[cfg(test)]
+mod p0_regression_tests {
+    use super::*;
+    use crate::cartridge::HEADER_LEN;
+
+    fn test_bus() -> Bus {
+        let mut rom = vec![0u8; HEADER_LEN + 16 * 1024];
+        rom[..4].copy_from_slice(b"NES\x1A");
+        rom[4] = 1; // 16 KiB PRG, CHR RAM
+        Bus::new(Cartridge::parse(&rom).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reading_4015_preserves_open_bus_bit5() {
+        let mut bus = test_bus();
+        bus.open_bus = 0xFF;
+        let value = bus.cpu_read(CpuAddr::new(0x4015));
+        assert_eq!(value & 0x20, 0x20);
+        assert_eq!(value & 0x1F, 0);
+        assert_eq!(bus.open_bus(), value);
+    }
+
+    #[test]
+    fn mapper_writes_invalidate_ppu_line_cache() {
+        let mut bus = test_bus();
+        bus.cpu_write(CpuAddr::new(0x2001), 0x1E);
+        while bus.ppu_position() != (1, 1) {
+            bus.tick_cpu_cycle();
+        }
+        assert!(bus.ppu().line_cache_valid().0);
+        assert!(bus.ppu().line_cache_valid().1);
+
+        bus.cpu_write(CpuAddr::new(0x8000), 0x00);
+        assert!(!bus.ppu().line_cache_valid().0);
+        assert!(!bus.ppu().line_cache_valid().1);
     }
 }

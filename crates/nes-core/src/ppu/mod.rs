@@ -177,6 +177,12 @@ impl Ppu {
             && self.line_fine_x <= 7
     }
 
+    /// Test-only view of the per-line cache validity flags.
+    #[cfg(test)]
+    pub(crate) fn line_cache_valid(&self) -> (bool, bool) {
+        (self.bg_line_valid, self.sprite_line_valid)
+    }
+
     pub(crate) fn timing_matches(&self, region: Region) -> bool {
         self.scanlines_per_frame == region.scanlines_per_frame()
             && self.odd_frame_skip == region.odd_frame_skip()
@@ -421,7 +427,11 @@ impl Ppu {
                 let addr = self.v & 0x3FFF;
                 let mirroring = mapper.mirroring();
                 let result = if addr >= 0x3F00 {
-                    let palette_value = self.read_palette(addr);
+                    // Palette reads return the 6-bit palette entry (masked by
+                    // grayscale) with the high two bits from the PPU I/O bus.
+                    let gray_mask = if self.mask & 0x01 != 0 { 0x30 } else { 0x3F };
+                    let palette_value =
+                        (self.read_palette(addr) & gray_mask) | (self.io_bus & 0xC0);
                     self.read_buffer = self.ppu_bus_read(self.v & 0x2FFF, mirroring, mapper, cart);
                     palette_value
                 } else {
@@ -430,6 +440,7 @@ impl Ppu {
                     buffered
                 };
                 self.increment_vram_addr();
+                self.invalidate_line_cache();
                 self.io_bus = result;
                 result
             }
@@ -491,6 +502,12 @@ impl Ppu {
                 self.increment_vram_addr();
             }
             _ => unreachable!("PPU register index is masked to 3 bits"),
+        }
+        // Mid-line writes to PPUCTRL/PPUMASK/PPUSCROLL/PPUADDR/PPUDATA change
+        // what the rest of the line should look like; drop the line caches so
+        // the per-pixel path sees the new registers and CHR/mirroring state.
+        if matches!(reg & 0x07, 0 | 1 | 5 | 6 | 7) {
+            self.invalidate_line_cache();
         }
         self.io_bus = value;
     }

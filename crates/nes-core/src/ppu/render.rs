@@ -188,6 +188,13 @@ impl Ppu {
     /// mid-line PPUCTRL/mapper/CHR changes immediately, unlike the cache), and
     /// the next line rebuilds both caches at dot 0.
     pub(crate) fn refresh_line_cache(&mut self) {
+        self.invalidate_line_cache();
+    }
+
+    /// Drop the per-line caches so the per-pixel reference path is used for
+    /// the rest of the line (register/mapper writes mid-line, state loads).
+    #[inline]
+    pub(crate) fn invalidate_line_cache(&mut self) {
         self.bg_line_valid = false;
         self.sprite_line_valid = false;
     }
@@ -291,13 +298,15 @@ impl Ppu {
         mapper: &mut dyn Mapper,
         cart: &mut Cartridge,
     ) -> (u8, u8) {
-        let v = self.line_v;
+        // Use the live scroll registers: after a mid-line $2005/$2006 write
+        // the cache is invalidated and the fallback should see the new value.
+        let v = self.v;
         let coarse_x0 = v & 0x001F;
         let coarse_y = (v >> 5) & 0x001F;
         let fine_y = ((v >> 12) & 0x0007) as u8;
         let nametable = ((v >> 10) & 0x0003) as u8;
 
-        let pos = u16::from(x) + u16::from(self.line_fine_x);
+        let pos = u16::from(x) + u16::from(self.fine_x);
         let tile_offset = pos / 8;
         let pixel_in_tile = (pos % 8) as u8;
 

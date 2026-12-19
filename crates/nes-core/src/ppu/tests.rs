@@ -471,3 +471,64 @@ fn synthetic_background_frame_hash_is_stable() {
     }
     assert_eq!(hash, 0x0b4a_f2fa_0aa2_5ba5);
 }
+
+#[test]
+fn register_writes_invalidate_line_cache() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    setup_two_tile_scene(&mut ppu, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x1E, mapper.as_mut(), &mut cart); // bg + sprites + left
+
+    // First tick 342 dots to reach (1, 1) so begin_line rebuilt the caches.
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 342);
+    for (index, (reg, value)) in [(0u8, 0u8), (1, 0x1E), (5, 0), (6, 0), (7, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        if index > 0 {
+            tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+        }
+        assert_eq!(ppu.position().1, 1);
+        assert!(
+            ppu.bg_line_valid && ppu.sprite_line_valid,
+            "cache built for reg {reg}"
+        );
+        ppu.cpu_write(reg, value, mapper.as_mut(), &mut cart);
+        assert!(
+            !ppu.bg_line_valid,
+            "bg cache invalidated by write to reg {reg}"
+        );
+        assert!(
+            !ppu.sprite_line_valid,
+            "sprite cache invalidated by write to reg {reg}"
+        );
+    }
+}
+
+#[test]
+fn ppudata_read_invalidates_line_cache() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    setup_two_tile_scene(&mut ppu, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x1E, mapper.as_mut(), &mut cart);
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+    assert!(ppu.bg_line_valid);
+    ppu.cpu_read(7, mapper.as_mut(), &mut cart);
+    assert!(!ppu.bg_line_valid);
+    assert!(!ppu.sprite_line_valid);
+}
+
+#[test]
+fn palette_read_uses_io_bus_high_bits_and_grayscale() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F00, &[0x15]);
+
+    ppu.io_bus = 0xC0;
+    ppu.v = 0x3F00;
+    let value = ppu.cpu_read(7, mapper.as_mut(), &mut cart);
+    assert_eq!(value, 0xD5);
+
+    ppu.mask = 0x01; // grayscale
+    ppu.io_bus = 0x40;
+    ppu.v = 0x3F00;
+    let value = ppu.cpu_read(7, mapper.as_mut(), &mut cart);
+    assert_eq!(value, 0x50);
+}

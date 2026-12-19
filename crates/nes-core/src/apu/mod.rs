@@ -123,7 +123,9 @@ impl Pulse {
         self.timer_period = (self.timer_period & 0x00FF) | (u16::from(value & 0x07) << 8);
         self.envelope.start = true;
         self.duty_step = 0;
-        if self.enabled && self.length == 0 {
+        // A trigger reloads the length counter whenever the channel is
+        // enabled, even if the previous note is still sounding.
+        if self.enabled {
             self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
         }
     }
@@ -247,7 +249,9 @@ impl Triangle {
     fn write_timer_high(&mut self, value: u8) {
         self.timer_period = (self.timer_period & 0x00FF) | (u16::from(value & 0x07) << 8);
         self.linear_reload = true;
-        if self.enabled && self.length == 0 {
+        // A trigger reloads the length counter whenever the channel is
+        // enabled, even if the previous note is still sounding.
+        if self.enabled {
             self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
         }
     }
@@ -334,7 +338,9 @@ impl Noise {
 
     fn write_length(&mut self, value: u8) {
         self.envelope.start = true;
-        if self.enabled && self.length == 0 {
+        // A trigger reloads the length counter whenever the channel is
+        // enabled, even if the previous note is still sounding.
+        if self.enabled {
             self.length = LENGTH_TABLE[usize::from((value >> 3) & 0x1F)];
         }
     }
@@ -518,7 +524,12 @@ impl Dmc {
     fn dma_write(&mut self, value: u8) {
         self.sample_buffer = Some(value);
         self.dma_in_flight = false;
-        self.current_address = self.current_address.wrapping_add(1);
+        // The 2A03 wraps the DMC address from $FFFF back to $8000, not $0000.
+        self.current_address = if self.current_address == 0xFFFF {
+            0x8000
+        } else {
+            self.current_address.wrapping_add(1)
+        };
         if self.bytes_remaining > 0 {
             self.bytes_remaining -= 1;
         }

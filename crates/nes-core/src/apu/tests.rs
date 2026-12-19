@@ -483,3 +483,42 @@ fn set_sample_rate_keeps_channel_state_and_discards_old_buffer() {
     apu.set_sample_rate(44_100);
     assert_eq!(apu.sample_rate, 44_100);
 }
+
+#[test]
+fn trigger_reloads_length_counter_even_when_not_zero() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x0F);
+
+    // LENGTH_TABLE[3] = 2, LENGTH_TABLE[4] = 40.
+    apu.write_register(0x4003, 0x18);
+    assert_eq!(apu.pulse1.length, 2);
+    apu.write_register(0x4003, 0x20);
+    assert_eq!(apu.pulse1.length, 40, "pulse 1 retrigger while length != 0");
+
+    apu.write_register(0x4007, 0x18);
+    apu.write_register(0x4007, 0x20);
+    assert_eq!(apu.pulse2.length, 40, "pulse 2 retrigger while length != 0");
+
+    apu.write_register(0x400B, 0x18);
+    apu.write_register(0x400B, 0x20);
+    assert_eq!(
+        apu.triangle.length, 40,
+        "triangle retrigger while length != 0"
+    );
+
+    apu.write_register(0x400F, 0x18);
+    apu.write_register(0x400F, 0x20);
+    assert_eq!(apu.noise.length, 40, "noise retrigger while length != 0");
+}
+
+#[test]
+fn dmc_address_wraps_from_ffff_to_8000() {
+    let mut apu = test_apu();
+    apu.dmc.current_address = 0xFFFF;
+    apu.dmc.bytes_remaining = 2;
+    apu.dmc.dma_write(0x00);
+    assert_eq!(apu.dmc.current_address, 0x8000);
+    assert_eq!(apu.dmc.bytes_remaining, 1);
+    apu.dmc.dma_write(0x00);
+    assert_eq!(apu.dmc.current_address, 0x8001);
+}

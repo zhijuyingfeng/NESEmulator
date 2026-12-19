@@ -14,7 +14,8 @@
    以及任何 mapper 写入（CHR banking / mirroring 可能变化）都会清除
    `bg_line_valid` / `sprite_line_valid`；回退的逐像素路径改用当前 `v`/`fine_x`
    而不是 dot 0 快照，使行中寄存器修改立即生效。
-4. **open bus**：`$4015` 读取保留 bit 5 的 open-bus 值；`$2007` 读调色板返回
+4. **open bus**：`$4015` 读取保留 bit 5 的 open-bus 值，并且作为 2A03 内部寄存器
+   不驱动外部数据总线（不更新 `Bus` 的 open-bus 锁存）；`$2007` 读调色板返回
    `(palette & grayscale_mask) | (io_bus & 0xC0)`。
 
 每项均有回归测试（`apu::tests`、`ppu::tests`、`bus::p0_regression_tests`）。
@@ -30,7 +31,10 @@ nestest（8991 条指令）、17 个 NROM PPU 测试 ROM、全部 mapper 测试 
    `16×16×128` LUT（`OnceLock` 构建一次，每个 APU 缓存表指针）。降采样改为在
    输出周期内对混音做盒式平均（每 CPU cycle 累加），再经过 90 Hz 高通/14 kHz
    低通滤波，减少点采样混叠。音频采样值与 v0.3.0 不同（v3 fixture 的黄金音频
-   哈希已更新为 `0x83fc_895b_ffb3_197c`；帧哈希与时长不变）。
+   哈希已更新为 `0x83fc_895b_ffb3_197c`；帧哈希与时长不变）。盒式平均的挂起状态
+   （`boxcar_sum`/`boxcar_count`）写入 APU chunk（版本 2），并兼容读取旧版本 1
+   的 v4 存档；`save -> load -> 继续运行` 的音频与直接继续逐样本一致（回归测试
+   `save_state_preserves_pending_boxcar_state` 覆盖多个帧边界）。
 3. **PPU tick 快速路径**：NTSC/Dendy 的 3:1 比例跳过累加循环直接 tick 3 次；
    不可见扫描线（非 pre-render）和可见行 HBlank 走精简路径；不使用 A12 的
    mapper（NROM/MMC1/UxROM/CNROM）完全跳过 A12 采样与行首 `sprite_a12` 预计算；
@@ -54,7 +58,7 @@ nestest（8991 条指令）、17 个 NROM PPU 测试 ROM、全部 mapper 测试 
 
 ## 测试
 
-- `cargo test --workspace`：core 147（+7）、app 22（+1）、web 2、CLI 6 全部通过。
+- `cargo test --workspace`：core 149（+9）、app 22（+1）、web 2、CLI 6 全部通过。
 - `nes-headless --nestest`：8991 条指令匹配；17 个 NROM PPU ROM、全部 mapper ROM
   通过。
 - 桌面 `--smoke-frames 30`、Web Playwright 冒烟（Chromium/Firefox/WebKit）通过。

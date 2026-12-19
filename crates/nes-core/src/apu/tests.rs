@@ -522,3 +522,48 @@ fn dmc_address_wraps_from_ffff_to_8000() {
     apu.dmc.dma_write(0x00);
     assert_eq!(apu.dmc.current_address, 0x8001);
 }
+
+#[test]
+fn apu_state_v1_decodes_without_boxcar_and_v2_preserves_it() {
+    let mut apu = test_apu();
+    apu.write_register(0x4015, 0x0F);
+    apu.write_register(0x4000, 0xBF);
+    apu.write_register(0x4002, 0x10);
+    apu.write_register(0x4003, 0x08);
+    for _ in 0..5_000 {
+        apu.tick_cpu_cycle();
+    }
+    assert!(apu.boxcar_count > 0);
+
+    let v1 = ApuStateV1 {
+        cpu_clock_hz: apu.cpu_clock_hz,
+        sample_rate: apu.sample_rate,
+        sample_accumulator: apu.sample_accumulator,
+        half_cycle_parity: apu.half_cycle_parity,
+        pulse1: apu.pulse1.clone(),
+        pulse2: apu.pulse2.clone(),
+        triangle: apu.triangle.clone(),
+        noise: apu.noise.clone(),
+        dmc: apu.dmc.clone(),
+        frame_counter: apu.frame_counter.clone(),
+        buffer: apu.buffer.clone(),
+        hp_prev_input: apu.hp_prev_input,
+        hp_prev_output: apu.hp_prev_output,
+        lp_output: apu.lp_output,
+    };
+    let v1_bytes = postcard::to_allocvec(&v1).unwrap();
+    let decoded_v1 = decode_state(1, &v1_bytes).unwrap();
+    assert_eq!(decoded_v1.boxcar_sum, 0.0);
+    assert_eq!(decoded_v1.boxcar_count, 0);
+    assert_eq!(decoded_v1.sample_rate, apu.sample_rate);
+    assert_eq!(decoded_v1.buffer.len(), apu.buffer.len());
+
+    let v2_bytes = postcard::to_allocvec(&apu).unwrap();
+    let decoded_v2 = decode_state(2, &v2_bytes).unwrap();
+    assert_eq!(decoded_v2.boxcar_sum, apu.boxcar_sum);
+    assert_eq!(decoded_v2.boxcar_count, apu.boxcar_count);
+    assert_eq!(
+        decode_state(3, &v2_bytes).unwrap_err(),
+        crate::error::StateError::UnsupportedVersion(3)
+    );
+}

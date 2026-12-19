@@ -20,7 +20,7 @@
 //! | 2 | CPU state (postcard) |
 //! | 3 | `BusCoreState` (postcard): RAM, controllers, open bus, OAM DMA, timing, cartridge fingerprint |
 //! | 4 | PPU state (postcard; the framebuffer is **not** stored) |
-//! | 5 | APU state (postcard, including buffered samples and filter history) |
+//! | 5 | APU state (postcard, including buffered samples, filter history and pending boxcar state; chunk version 2, version 1 accepted) |
 //! | 6 | mapper state: `kind: u16 LE` + mapper bytes; chunk version is the mapper state version |
 //! | 7 | PRG RAM (raw bytes) |
 //! | 8 | CHR RAM (raw bytes; only present for CHR RAM cartridges) |
@@ -113,7 +113,7 @@ pub(crate) fn encode(state: SaveStateV4, out: &mut Vec<u8>) {
     };
     write_postcard_chunk(out, CHUNK_BUS, CHUNK_VERSION, &core);
     write_postcard_chunk(out, CHUNK_PPU, CHUNK_VERSION, &ppu);
-    write_postcard_chunk(out, CHUNK_APU, CHUNK_VERSION, &apu);
+    write_postcard_chunk(out, CHUNK_APU, crate::apu::STATE_VERSION, &apu);
 
     let mut mapper_payload = Vec::with_capacity(2 + mapper_state.bytes.len());
     mapper_payload.extend_from_slice(&mapper_state.kind.to_le_bytes());
@@ -207,8 +207,7 @@ fn decode_v4(mut payload: &[u8]) -> Result<SaveStateV4, StateError> {
                 set_once(&mut ppu, parse_postcard(data)?)?;
             }
             CHUNK_APU => {
-                require_chunk_version(version)?;
-                set_once(&mut apu, parse_postcard(data)?)?;
+                set_once(&mut apu, crate::apu::decode_state(version, data)?)?;
             }
             CHUNK_MAPPER => {
                 if mapper.is_some() || data.len() < 2 {

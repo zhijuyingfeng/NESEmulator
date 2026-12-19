@@ -72,7 +72,7 @@ impl Emulator {
 |---|---|
 | `$0000-$1FFF` | 2 KiB 内部 RAM，镜像到 `$1FFF` |
 | `$2000-$3FFF` | PPU 寄存器窗口，每 8 字节镜像；读写走 `Ppu::cpu_read/cpu_write` |
-| `$4000-$4013`, `$4015` | APU 寄存器；`$4015` 读返回状态（bit 5 保留 open bus）并清 frame IRQ，写启用/禁用通道并清 DMC IRQ |
+| `$4000-$4013`, `$4015` | APU 寄存器；`$4015` 读返回状态（bit 5 保留 open bus，且该读取不更新外部 open-bus 锁存）并清 frame IRQ，写启用/禁用通道并清 DMC IRQ |
 | `$4014` | 写：发起 OAM DMA（CPU 在下一指令边界停顿 513/514 周期并搬运 256 字节）；读返回 open bus |
 | `$4016` | 写：两个手柄的 strobe；读：手柄 1 移位寄存器（位 0 数据，位 1-7 保留 open bus） |
 | `$4017` | 写：APU frame counter（4/5-step、IRQ inhibit）；读：手柄 2 移位寄存器 |

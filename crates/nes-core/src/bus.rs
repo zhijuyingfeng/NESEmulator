@@ -152,6 +152,12 @@ impl Bus {
     pub fn cpu_read(&mut self, addr: CpuAddr) -> u8 {
         #[cfg(test)]
         self.read_log.push(addr);
+        if addr.get() == 0x4015 {
+            // $4015 is internal to the 2A03: the returned status does not drive
+            // the external data bus, so the open-bus latch keeps its old value
+            // (bit 5 of the result comes from it).
+            return (self.open_bus & 0x20) | self.apu.read_status();
+        }
         let value = match addr.get() {
             0x0000..=0x1FFF => self.ram[usize::from(addr.get()) & RAM_MASK],
             0x2000..=0x3FFF => self.ppu_register_read(addr),
@@ -159,7 +165,6 @@ impl Bus {
                 0x4014 => self.open_bus,
                 0x4016 => (self.open_bus & 0xFE) | self.controllers[0].read(),
                 0x4017 => (self.open_bus & 0xFE) | self.controllers[1].read(),
-                0x4015 => (self.open_bus & 0x20) | self.apu.read_status(),
                 _ => self.open_bus,
             },
             0x4020..=0xFFFF => self
@@ -672,13 +677,16 @@ mod p0_regression_tests {
     }
 
     #[test]
-    fn reading_4015_preserves_open_bus_bit5() {
+    fn reading_4015_preserves_open_bus_bit5_and_latch() {
         let mut bus = test_bus();
         bus.open_bus = 0xFF;
         let value = bus.cpu_read(CpuAddr::new(0x4015));
         assert_eq!(value & 0x20, 0x20);
         assert_eq!(value & 0x1F, 0);
-        assert_eq!(bus.open_bus(), value);
+        // The APU status read does not drive the external bus.
+        assert_eq!(bus.open_bus(), 0xFF);
+        // A later open-bus read still sees the previous latch value.
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x4014)), 0xFF);
     }
 
     #[test]

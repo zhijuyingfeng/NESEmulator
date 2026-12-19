@@ -730,10 +730,9 @@ pub struct Apu {
     #[serde(skip)]
     max_buffer_samples: usize,
     /// Boxcar average of the pre-filter mix over the current output sample
-    /// period (transient; not part of the save state).
-    #[serde(skip)]
+    /// period. Serialized (APU chunk version 2) so save -> load -> continue
+    /// produces the same samples as uninterrupted execution.
     boxcar_sum: f32,
-    #[serde(skip)]
     boxcar_count: u32,
     #[serde(skip)]
     tnd_table: TndTable,
@@ -760,10 +759,79 @@ struct ApuState {
     hp_prev_input: f32,
     hp_prev_output: f32,
     lp_output: f32,
+    boxcar_sum: f32,
+    boxcar_count: u32,
+}
+
+/// APU chunk version 1 (0.3.0 and earlier): no pending boxcar state.
+#[derive(Debug, Serialize, Deserialize)]
+struct ApuStateV1 {
+    cpu_clock_hz: u32,
+    sample_rate: u32,
+    sample_accumulator: u64,
+    half_cycle_parity: bool,
+    pulse1: Pulse,
+    pulse2: Pulse,
+    triangle: Triangle,
+    noise: Noise,
+    dmc: Dmc,
+    frame_counter: FrameCounter,
+    buffer: Vec<f32>,
+    hp_prev_input: f32,
+    hp_prev_output: f32,
+    lp_output: f32,
+}
+
+/// APU save-state chunk version: 2 adds the pending boxcar state.
+pub(crate) const STATE_VERSION: u8 = 2;
+
+/// Decode an APU chunk, accepting version 1 (no boxcar fields) for backward
+/// compatibility with states written before 0.4.0.
+pub(crate) fn decode_state(version: u8, bytes: &[u8]) -> Result<Apu, crate::error::StateError> {
+    match version {
+        1 => postcard::from_bytes::<ApuStateV1>(bytes)
+            .map(Apu::from)
+            .map_err(|_| crate::error::StateError::Corrupt),
+        2 => postcard::from_bytes::<ApuState>(bytes)
+            .map(Apu::from)
+            .map_err(|_| crate::error::StateError::Corrupt),
+        other => Err(crate::error::StateError::UnsupportedVersion(u32::from(
+            other,
+        ))),
+    }
 }
 
 impl From<ApuState> for Apu {
     fn from(state: ApuState) -> Self {
+        let mut apu = Self {
+            cpu_clock_hz: state.cpu_clock_hz,
+            sample_rate: state.sample_rate.clamp(1, MAX_SAMPLE_RATE),
+            sample_accumulator: state.sample_accumulator,
+            half_cycle_parity: state.half_cycle_parity,
+            pulse1: state.pulse1,
+            pulse2: state.pulse2,
+            triangle: state.triangle,
+            noise: state.noise,
+            dmc: state.dmc,
+            frame_counter: state.frame_counter,
+            buffer: state.buffer,
+            hp_prev_input: state.hp_prev_input,
+            hp_prev_output: state.hp_prev_output,
+            lp_output: state.lp_output,
+            hp_alpha: 0.0,
+            lp_beta: 0.0,
+            max_buffer_samples: 0,
+            boxcar_sum: state.boxcar_sum,
+            boxcar_count: state.boxcar_count,
+            tnd_table: TndTable::get(),
+        };
+        apu.refresh_derived();
+        apu
+    }
+}
+
+impl From<ApuStateV1> for Apu {
+    fn from(state: ApuStateV1) -> Self {
         let mut apu = Self {
             cpu_clock_hz: state.cpu_clock_hz,
             sample_rate: state.sample_rate.clamp(1, MAX_SAMPLE_RATE),

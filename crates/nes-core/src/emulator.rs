@@ -346,7 +346,9 @@ mod tests {
         }
         bus.cpu_write(CpuAddr::new(0x6000), 0x5A); // PRG RAM
 
-        // APU: enable all channels, including DMC DMA.
+        // APU: enable all channels first so the trigger writes below load their
+        // length counters, then program the channels including DMC DMA.
+        bus.cpu_write(CpuAddr::new(0x4015), 0x1F);
         for (addr, value) in [
             (0x4000u16, 0xBFu8),
             (0x4002, 0x10),
@@ -363,13 +365,48 @@ mod tests {
             (0x4010, 0x0F),
             (0x4012, 0x00),
             (0x4013, 0x01),
-            (0x4015, 0x1F),
         ] {
             bus.cpu_write(CpuAddr::new(addr), value);
         }
 
         bus.cpu_write(CpuAddr::new(0x2000), 0x00);
         bus.cpu_write(CpuAddr::new(0x2001), 0x0A); // background rendering
+    }
+
+    #[test]
+    fn save_state_preserves_pending_boxcar_state() {
+        let rom = mmc1_save_test_rom();
+        for pre_frames in [12u32, 13, 23] {
+            let mut original = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+            configure_save_demo(&mut original);
+            for _ in 0..pre_frames {
+                original.run_frame();
+            }
+            let mut discard = Vec::new();
+            original.drain_audio(&mut discard);
+            let saved = original.save_state();
+
+            let mut direct = Vec::new();
+            for _ in 0..15 {
+                original.run_frame();
+            }
+            original.drain_audio(&mut direct);
+
+            let mut loaded = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+            loaded.load_state(&saved).unwrap();
+            let mut via_load = Vec::new();
+            for _ in 0..15 {
+                loaded.run_frame();
+            }
+            loaded.drain_audio(&mut via_load);
+
+            assert!(!direct.is_empty(), "pre_frames={pre_frames}: no audio");
+            assert!(
+                direct.iter().any(|&sample| sample != 0.0),
+                "pre_frames={pre_frames}: audio is silent"
+            );
+            assert_eq!(direct, via_load, "pre_frames={pre_frames}");
+        }
     }
 
     #[test]

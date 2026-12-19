@@ -1,8 +1,7 @@
 # 架构
 
-> 占位文档，将在 C0 阶段补全。
-
-范围与依赖方向见 [技术选型](./tech-selection.md) 和 [演进路线图](./roadmap.md)：
+> 状态：C0 已实现（基础类型、iNES/NES 2.0 解析、NROM、总线、控制器、无头工具）。
+> 范围与阶段见 [技术选型](./tech-selection.md) 和 [演进路线图](./roadmap.md)。
 
 ```text
 nes-core（纯 Rust，无平台依赖）
@@ -10,3 +9,106 @@ nes-core（纯 Rust，无平台依赖）
    └── nes-app（SDL3 + egui 前端，F0 起）
           └── platforms/{web,android,ios,harmonyos}
 ```
+
+依赖方向固定为 `nes-core → nes-headless / nes-app → platforms/*`；核心没有窗口、
+音频设备、文件系统或 UI 依赖（`#![forbid(unsafe_code)]`）。
+
+## 核心模块（C0）
+
+| 模块 | 职责 | 状态 |
+|---|---|---|
+| `address` | `CpuAddr` / `PpuAddr` 地址 newtype | 完成 |
+| `region` | `Region`（NTSC/PAL/Dendy） | 类型已定义，时序数据在 C2 填入 |
+| `buttons` | 手柄按键位图（A/B/Select/Start/Up/Down/Left/Right） | 完成 |
+| `frame` | 256×240 RGBA8 帧缓冲 | 完成（由 PPU 填充前为空帧） |
+| `cartridge` | iNES/NES 2.0 文件头解析、PRG/CHR、trainer、镜像 | 完成（PRG RAM 与部分 NES 2.0 扩展字段待 C4） |
+| `mapper` | `Mapper` trait + 工厂 | 完成（仅 NROM） |
+| `mapper::nrom` | NROM：16 KiB PRG 镜像、CHR ROM/RAM | 完成 |
+| `bus` | CPU 地址空间、2 KiB RAM 镜像、open bus、手柄移位寄存器、mapper 路由 | 完成；PPU/APU 寄存器为占位 |
+| `emulator` | 对外 API：`new/reset/run_frame/drain_audio/set_buttons/save_state/load_state` | API 定型，执行逻辑在 C1–C5 填入 |
+| `cpu` / `ppu` / `apu` | 芯片实现 | 占位（C1/C2/C3） |
+| `state` | 存档格式 | 占位（C5） |
+
+## 公开 API（C0）
+
+```rust
+pub struct EmulatorConfig { pub region: Region, pub sample_rate: u32 }
+
+impl Emulator {
+    pub fn new(rom: &[u8], config: EmulatorConfig) -> Result<Self, RomError>;
+    pub fn reset(&mut self);
+    pub fn run_frame(&mut self) -> &Frame;              // C0：返回空帧
+    pub fn drain_audio(&mut self, out: &mut Vec<f32>);  // C0：不产生采样
+    pub fn set_buttons(&mut self, port: u8, buttons: Buttons);
+    pub fn save_state(&self) -> Vec<u8>;               // C0：空缓冲
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError>; // C0：NotImplemented
+}
+```
+
+此外提供只读的 `config()` / `cartridge()` / `bus()` 与调试用 `bus_mut()`；
+前端和日志工具不直接依赖内部字段。
+
+## CPU 地址空间（C0 已实现部分）
+
+| 范围 | 行为 |
+|---|---|
+| `$0000-$1FFF` | 2 KiB 内部 RAM，镜像到 `$1FFF` |
+| `$2000-$3FFF` | PPU 寄存器窗口（C0 占位：读返回 open bus，写忽略；C2 接入） |
+| `$4000-$4013`, `$4015` | APU 寄存器（C0 占位；C3 接入） |
+| `$4014` | OAM DMA 写触发占位钩子；读返回 open bus（C2 实现周期与 PPU 搬运） |
+| `$4016` | 写：两个手柄的 strobe；读：手柄 1 移位寄存器（位 0 数据，位 1-7 保留 open bus） |
+| `$4017` | 写：APU frame counter 占位；读：手柄 2 移位寄存器 |
+| `$4018-$401F` | 占位（APU 测试寄存器区） |
+| `$4020-$FFFF` | 交给 mapper；未映射时返回 open bus |
+
+PPU 总线 `$0000-$1FFF` 经 mapper 访问 CHR 内存（NROM 已实现）；`$2000-$3FFF`
+的 nametable/调色板在 C2 由 PPU 接管。
+
+## 手柄
+
+控制器采用 NES 标准移位顺序 A、B、Select、Start、Up、Down、Left、Right。写
+`$4016` 的最低位控制 strobe；strobe 为高时读取总是返回 A，为低时每读一次右移
+并在高位补 1（读到 8 位后保持 1）。两个手柄共享 strobe。
+
+## 卡带与 Mapper 边界
+
+- `Cartridge` 持有解析后的 PRG、CHR（ROM 或 RAM）、trainer 与头部元数据。
+- `Mapper` trait 每次访问都拿到 `&mut Cartridge`，因此 mapper 不需要共享所有权或
+  内部可变性；`Nrom` 只做映射，不持有 ROM 数据。
+- mirroring 存在 mapper 中（`mapper.mirroring()`），供 C2 的 PPU 使用；NROM 直接
+  采用头部声明并支持 `FourScreen`。
+- `iNES` 的 `$6000-$7FFF`（PRG RAM）和 trainer 映射尚未实现；NROM 目前不映射该
+  区域（读取返回 open bus），在 C4 视 mapper 需要补齐。
+
+## 确定性与 open bus
+
+- 核心是单线程状态机：不使用系统时间、线程、随机数或网络。
+- 每次 CPU 读/写都更新 open-bus 锁存器；未映射地址返回该值。
+- `Emulator::reset` 复位手柄、mapper 和 open bus，保留内部 RAM（与硬件一致）。
+
+## 无头工具
+
+```bash
+cargo run -p nes-headless -- --rom tests/roms/nestest.nes --frames 1
+cargo run -p nes-headless -- --rom game.nes --frames 60 --out frames/
+```
+
+`nes-headless` 打印头部信息并运行 `run_frame`；`--out` 会把每帧写成
+`frame_000000.ppm`（P6，256×240 RGB）。测试 ROM 用 `scripts/fetch-test-roms.sh`
+下载到 `tests/roms/`（不入库）。
+
+## 测试
+
+- 单元测试在各模块内（`#[cfg(test)]`），覆盖地址/按键/帧缓冲、iNES/NES 2.0 解析、
+  镜像与 trainer、NROM 映射、总线映射/open bus/手柄移位寄存器、API 桩行为。
+- 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
+  二进制，校验 PPM 输出与错误路径）。
+- CI 在 `.github/workflows/ci.yml`：fmt、clippy（`-D warnings`）、`cargo test`。
+
+## 下一阶段入口
+
+- C1：`cpu` 模块实现 2A03，`nes-headless` 增加 nestest golden-log 比对。
+- C2：`ppu` 模块与 `Bus` 的 PPU 寄存器/nametable/调色板接入。
+- C3：`apu` 模块与 `drain_audio`。
+- C4：更多 mapper 与 PRG RAM。
+- C5：`state` 序列化及确定性回归。

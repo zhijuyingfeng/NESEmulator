@@ -1,4 +1,331 @@
 //! CPU/PPU bus and memory map.
 //!
-//! TODO(C0-C2): 2KB WRAM, PPU register window, controller ports, open bus,
-//! OAM/APU DMA hooks, cartridge mapping.
+//! C0 implements the full CPU address map with 2 KiB WRAM, controller
+//! strobe/shift registers, an open-bus latch and cartridge/mapper routing.
+//! PPU registers and APU registers are placeholders until C2/C3.
+
+use crate::address::{CpuAddr, PpuAddr};
+use crate::buttons::Buttons;
+use crate::cartridge::Cartridge;
+use crate::error::RomError;
+use crate::mapper::{self, Mapper};
+
+/// Size of the NES internal CPU RAM.
+pub const RAM_SIZE: usize = 0x800;
+/// Mask for the 11-bit internal RAM address.
+const RAM_MASK: usize = RAM_SIZE - 1;
+
+#[derive(Debug, Clone)]
+struct Controller {
+    buttons: Buttons,
+    strobe: bool,
+    shift: u8,
+}
+
+impl Controller {
+    fn new() -> Self {
+        Self {
+            buttons: Buttons::empty(),
+            strobe: false,
+            shift: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.strobe = false;
+        self.shift = self.buttons.bits();
+    }
+
+    fn write(&mut self, value: u8) {
+        self.strobe = value & 1 != 0;
+        if self.strobe {
+            self.shift = self.buttons.bits();
+        }
+    }
+
+    fn read(&mut self) -> u8 {
+        if self.strobe {
+            self.shift = self.buttons.bits();
+        }
+        let bit = self.shift & 1;
+        if !self.strobe {
+            self.shift = (self.shift >> 1) | 0x80;
+        }
+        bit
+    }
+}
+
+/// CPU/PPU bus state: memory, cartridge, mapper, controllers and open bus.
+#[derive(Debug)]
+pub struct Bus {
+    ram: [u8; RAM_SIZE],
+    cartridge: Cartridge,
+    mapper: Box<dyn Mapper>,
+    controllers: [Controller; 2],
+    open_bus: u8,
+}
+
+impl Bus {
+    /// Build a bus for a cartridge, constructing the mapper it declares.
+    pub fn new(cartridge: Cartridge) -> Result<Self, RomError> {
+        let mapper = mapper::create(&cartridge)?;
+        Ok(Self {
+            ram: [0; RAM_SIZE],
+            cartridge,
+            mapper,
+            controllers: [Controller::new(), Controller::new()],
+            open_bus: 0,
+        })
+    }
+
+    /// Perform a CPU read and update the open-bus latch.
+    pub fn cpu_read(&mut self, addr: CpuAddr) -> u8 {
+        let value = match addr.get() {
+            0x0000..=0x1FFF => self.ram[usize::from(addr.get()) & RAM_MASK],
+            0x2000..=0x3FFF => self.ppu_register_read(addr),
+            0x4000..=0x401F => match addr.get() {
+                0x4014 => self.open_bus,
+                0x4016 => (self.open_bus & 0xFE) | self.controllers[0].read(),
+                0x4017 => (self.open_bus & 0xFE) | self.controllers[1].read(),
+                _ => self.apu_register_read(addr),
+            },
+            0x4020..=0xFFFF => self
+                .mapper
+                .cpu_read(addr, &mut self.cartridge)
+                .unwrap_or(self.open_bus),
+        };
+        self.open_bus = value;
+        value
+    }
+
+    /// Perform a CPU write and update the open-bus latch.
+    pub fn cpu_write(&mut self, addr: CpuAddr, value: u8) {
+        match addr.get() {
+            0x0000..=0x1FFF => {
+                self.ram[usize::from(addr.get()) & RAM_MASK] = value;
+            }
+            0x2000..=0x3FFF => self.ppu_register_write(addr, value),
+            0x4000..=0x401F => match addr.get() {
+                0x4014 => self.begin_oam_dma(value),
+                0x4016 => {
+                    self.controllers[0].write(value);
+                    self.controllers[1].write(value);
+                }
+                _ => self.apu_register_write(addr, value),
+            },
+            0x4020..=0xFFFF => self.mapper.cpu_write(addr, value, &mut self.cartridge),
+        }
+        self.open_bus = value;
+    }
+
+    /// Perform a PPU bus read (pattern tables are routed to the mapper).
+    pub fn ppu_read(&mut self, addr: PpuAddr) -> u8 {
+        if addr.get() <= 0x1FFF {
+            self.mapper.ppu_read(addr, &mut self.cartridge)
+        } else {
+            // TODO(C2): nametable RAM and palette RAM live in the PPU.
+            0
+        }
+    }
+
+    /// Perform a PPU bus write (CHR RAM is routed to the mapper).
+    pub fn ppu_write(&mut self, addr: PpuAddr, value: u8) {
+        if addr.get() <= 0x1FFF {
+            self.mapper.ppu_write(addr, value, &mut self.cartridge);
+        }
+        // TODO(C2): nametable RAM and palette RAM live in the PPU.
+    }
+
+    /// Set the pressed buttons for controller `port` (0 or 1).
+    pub fn set_buttons(&mut self, port: u8, buttons: Buttons) {
+        if let Some(controller) = self.controllers.get_mut(usize::from(port)) {
+            controller.buttons = buttons;
+        }
+    }
+
+    /// The cartridge owned by this bus.
+    pub fn cartridge(&self) -> &Cartridge {
+        &self.cartridge
+    }
+
+    /// Current value of the CPU data-bus open-bus latch.
+    pub fn open_bus(&self) -> u8 {
+        self.open_bus
+    }
+
+    /// Reset controllers, mapper state and the open-bus latch.
+    ///
+    /// Internal RAM content is preserved across a reset, matching hardware.
+    pub fn reset(&mut self) {
+        self.open_bus = 0;
+        for controller in &mut self.controllers {
+            controller.reset();
+        }
+        self.mapper.reset();
+    }
+
+    // TODO(C2): PPU registers are implemented with the PPU chip.
+    fn ppu_register_read(&self, _addr: CpuAddr) -> u8 {
+        self.open_bus
+    }
+
+    fn ppu_register_write(&mut self, _addr: CpuAddr, _value: u8) {}
+
+    // TODO(C3): APU register window; $4015 status reads and writes.
+    fn apu_register_read(&self, _addr: CpuAddr) -> u8 {
+        self.open_bus
+    }
+
+    fn apu_register_write(&mut self, _addr: CpuAddr, _value: u8) {}
+
+    // TODO(C2): hand the page to the PPU and stall the CPU for 513/514 cycles.
+    fn begin_oam_dma(&mut self, _page: u8) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cartridge::{CHR_ROM_BANK_SIZE, HEADER_LEN, PRG_ROM_BANK_SIZE};
+
+    fn test_bus(prg_banks: u8, chr_banks: u8) -> Bus {
+        let mut rom = vec![0u8; HEADER_LEN];
+        rom[..4].copy_from_slice(b"NES\x1A");
+        rom[4] = prg_banks;
+        rom[5] = chr_banks;
+
+        let prg_len = usize::from(prg_banks) * PRG_ROM_BANK_SIZE;
+        let chr_len = usize::from(chr_banks) * CHR_ROM_BANK_SIZE;
+        let mut data = vec![0u8; prg_len + chr_len];
+        for (index, byte) in data[..prg_len].iter_mut().enumerate() {
+            *byte = (index / 0x100) as u8;
+        }
+        for (index, byte) in data[prg_len..].iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        rom.extend_from_slice(&data);
+
+        Bus::new(Cartridge::parse(&rom).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn internal_ram_is_mirrored_every_2k() {
+        let mut bus = test_bus(1, 0);
+        bus.cpu_write(CpuAddr::new(0x0000), 0x12);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x0800)), 0x12);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x1000)), 0x12);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x1800)), 0x12);
+
+        bus.cpu_write(CpuAddr::new(0x1FFF), 0x34);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x07FF)), 0x34);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x17FF)), 0x34);
+    }
+
+    #[test]
+    fn open_bus_returns_the_last_value() {
+        let mut bus = test_bus(1, 0);
+        bus.cpu_write(CpuAddr::new(0x4020), 0xAB);
+        // $4020 is not mapped by NROM, so the read returns open bus.
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x4020)), 0xAB);
+        assert_eq!(bus.open_bus(), 0xAB);
+
+        bus.cpu_write(CpuAddr::new(0x0000), 0xCD);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x0000)), 0xCD);
+        // PPU register reads are placeholders in C0 and return open bus.
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x2000)), 0xCD);
+        // $4014 (OAM DMA) is write-only and reads as open bus.
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x4014)), 0xCD);
+    }
+
+    #[test]
+    fn nrom_cartridge_is_mapped_at_8000() {
+        let mut bus = test_bus(2, 1);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x8000)), 0);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0xC000)), 0x40);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0xFFFF)), 0x7F);
+        // PRG RAM / trainer space is not mapped by NROM in C0.
+        bus.cpu_write(CpuAddr::new(0x6000), 0x55);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x6000)), 0x55);
+    }
+
+    #[test]
+    fn ppu_chr_access_goes_through_the_mapper() {
+        let mut bus = test_bus(1, 1);
+        assert_eq!(bus.ppu_read(PpuAddr::new(0x0123)), (0x0123 % 251) as u8);
+
+        // Unmapped PPU space is a C0 placeholder.
+        assert_eq!(bus.ppu_read(PpuAddr::new(0x2000)), 0);
+        bus.ppu_write(PpuAddr::new(0x2000), 0xAA);
+    }
+
+    #[test]
+    fn chr_ram_is_writable_through_the_bus() {
+        let mut bus = test_bus(1, 0);
+        bus.ppu_write(PpuAddr::new(0x0042), 0xAB);
+        assert_eq!(bus.ppu_read(PpuAddr::new(0x0042)), 0xAB);
+    }
+
+    #[test]
+    fn controller_strobe_and_shift_order() {
+        let mut bus = test_bus(1, 0);
+        bus.set_buttons(0, Buttons::A | Buttons::START);
+        bus.cpu_write(CpuAddr::new(0x4016), 1);
+        bus.cpu_write(CpuAddr::new(0x4016), 0);
+
+        let expected = [1, 0, 0, 1, 0, 0, 0, 0, 1];
+        for bit in expected {
+            let value = bus.cpu_read(CpuAddr::new(0x4016));
+            assert_eq!(value & 1, bit);
+        }
+    }
+
+    #[test]
+    fn controller_two_reads_from_4017() {
+        let mut bus = test_bus(1, 0);
+        bus.set_buttons(1, Buttons::RIGHT);
+        bus.cpu_write(CpuAddr::new(0x4016), 1);
+        bus.cpu_write(CpuAddr::new(0x4016), 0);
+
+        let expected = [0, 0, 0, 0, 0, 0, 0, 1, 1];
+        for bit in expected {
+            let value = bus.cpu_read(CpuAddr::new(0x4017));
+            assert_eq!(value & 1, bit);
+        }
+    }
+
+    #[test]
+    fn strobe_high_keeps_returning_a() {
+        let mut bus = test_bus(1, 0);
+        bus.set_buttons(0, Buttons::A);
+        bus.cpu_write(CpuAddr::new(0x4016), 1);
+        for _ in 0..4 {
+            assert_eq!(bus.cpu_read(CpuAddr::new(0x4016)) & 1, 1);
+        }
+        bus.cpu_write(CpuAddr::new(0x4016), 0);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x4016)) & 1, 1);
+    }
+
+    #[test]
+    fn reset_preserves_ram_but_clears_open_bus() {
+        let mut bus = test_bus(1, 0);
+        bus.cpu_write(CpuAddr::new(0x0000), 0x42);
+        bus.cpu_write(CpuAddr::new(0x4020), 0x99);
+        bus.reset();
+
+        assert_eq!(bus.open_bus(), 0);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x0000)), 0x42);
+    }
+
+    #[test]
+    fn invalid_controller_port_is_ignored() {
+        let mut bus = test_bus(1, 0);
+        bus.set_buttons(2, Buttons::ALL);
+        assert_eq!(bus.cpu_read(CpuAddr::new(0x4016)) & 1, 0);
+    }
+
+    #[test]
+    fn dma_hook_accepts_a_page_without_panicking() {
+        let mut bus = test_bus(1, 0);
+        bus.cpu_write(CpuAddr::new(0x4014), 0x02);
+        assert_eq!(bus.open_bus(), 0x02);
+    }
+}

@@ -22,9 +22,9 @@ pub const DEFAULT_CHR_RAM_SIZE: usize = 8 * 1024;
 /// Nametable mirroring declared by the cartridge header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mirroring {
-    /// Vertical arrangement: nametables 0/2 and 1/3 are mirrored.
+    /// Nametables 0/1 and 2/3 are mirrored (CIRAM A10 = PPU A11).
     Horizontal,
-    /// Horizontal arrangement: nametables 0/1 and 2/3 are mirrored.
+    /// Nametables 0/2 and 1/3 are mirrored (CIRAM A10 = PPU A10).
     Vertical,
     /// Four independent nametables.
     FourScreen,
@@ -251,11 +251,12 @@ fn decode_rom_size(
     bank_size: usize,
 ) -> Result<usize, RomError> {
     let size = if format == HeaderFormat::Nes2 && msb == 0x0F {
-        // NES 2.0 exponent form: 2^E * bank_size, E = LSB byte.
-        let banks = 1usize
-            .checked_shl(u32::from(lsb))
-            .ok_or(RomError::SizeOverflow)?;
-        banks.checked_mul(bank_size).ok_or(RomError::SizeOverflow)?
+        // NES 2.0 exponent-multiplier form: the LSB byte is EEEEEEMM and the
+        // size is 2^E * (2*M + 1) bytes.
+        let exponent = u32::from(lsb >> 2);
+        let multiplier = usize::from((lsb & 0x03) * 2 + 1);
+        let base = 1usize.checked_shl(exponent).ok_or(RomError::SizeOverflow)?;
+        base.checked_mul(multiplier).ok_or(RomError::SizeOverflow)?
     } else {
         let banks = (usize::from(msb) << 8) | usize::from(lsb);
         banks.checked_mul(bank_size).ok_or(RomError::SizeOverflow)?
@@ -379,16 +380,20 @@ mod tests {
     fn parses_nes2_exponent_encoded_sizes() {
         let mut rom = vec![0u8; HEADER_LEN];
         rom[..4].copy_from_slice(b"NES\x1A");
-        rom[4] = 0; // E = 0 -> 2^0 * 16 KiB
-        rom[5] = 0; // E = 0 -> 2^0 * 8 KiB
+        // PRG = 40 KiB = 2^13 * 5 -> E=13, M=2 -> (13 << 2) | 2 = 0x36
+        rom[4] = 0x36;
+        // CHR = 12 KiB = 2^12 * 3 -> E=12, M=1 -> (12 << 2) | 1 = 0x31
+        rom[5] = 0x31;
         rom[7] = 0x08; // NES 2.0 identifier
         rom[9] = 0xFF; // both size MSBs = 0xF => exponent form
-        rom.resize(HEADER_LEN + PRG_ROM_BANK_SIZE + CHR_ROM_BANK_SIZE, 0);
+        rom.resize(HEADER_LEN + 40 * 1024 + 12 * 1024, 0);
 
         let cart = Cartridge::parse(&rom).unwrap();
         assert_eq!(cart.header().format, HeaderFormat::Nes2);
-        assert_eq!(cart.header().prg_rom_size, PRG_ROM_BANK_SIZE);
-        assert_eq!(cart.header().chr_rom_size, CHR_ROM_BANK_SIZE);
+        assert_eq!(cart.header().prg_rom_size, 40 * 1024);
+        assert_eq!(cart.header().chr_rom_size, 12 * 1024);
+        assert_eq!(cart.prg_rom().len(), 40 * 1024);
+        assert_eq!(cart.chr().len(), 12 * 1024);
     }
 
     #[test]

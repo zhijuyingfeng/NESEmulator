@@ -106,13 +106,15 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   读写带 1 字节读缓冲（调色板读立即返回）。
 - 渲染：每个可见 scanline 起始 dot 0 快照滚动状态并评估最多 8 个精灵；dot 1-256
   逐像素合成背景与精灵，支持 8x8/8x16、翻转、优先级、左侧 8 像素裁剪、灰度、
-  强调色、sprite 0 hit（x=255 不触发）。
+  强调色、sprite 0 hit（x=255 不触发）。渲染关闭时支持 background palette hack：
+  `v` 指向 `$3F00-$3FFF` 时输出对应调色板项，否则输出 backdrop。
 - 时序：VBlank 在 scanline 241 dot 1 置位；预渲染 scanline 261 dot 1 清除 VBlank/
   sprite 0/overflow；当前实现还实现了“VBL 置位同一 PPU clock 读取 `$2002` 时抑制
   本帧 VBL/NMI”的边界情况。
 - 帧循环：PPU 在 VBlank 开始时置 `frame_complete`；`Emulator::run_frame` 运行 CPU/
   PPU 直到该标志，返回刚完成的 256×240 可见帧。
-- OAM DMA、`$2004` 读写、OAMADDR 自增均已实现。
+- OAM DMA、`$2004` 读写、OAMADDR 自增均已实现；渲染期间 dots 257-320 会把
+  OAMADDR 强制归零，精灵求值从当前 OAMADDR 开始。
 
 ### PPU 已知限制（C2 记录）
 
@@ -145,19 +147,25 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 ```bash
 cargo run -p nes-headless -- --nestest --rom tests/roms/nestest.nes
 cargo run -p nes-headless -- --rom game.nes --frames 60 --out frames/
+cargo run -p nes-headless -- --rom game.nes --frames 60 --hash
+cargo run -p nes-headless -- --rom game.nes --frames 300 --expect 0x00F8=0x01
 ```
 
 普通模式打印头部信息并运行 `run_frame`；`--out` 会把每帧写成
 `frame_000000.ppm`（P6，256×240 RGB，C2 起为真实渲染帧）。`--nestest` 会读取 ROM 与同名 `.log`
 （可用 `--log` 指定），从 `$C000` 开始逐行比对 PC/A/X/Y/P/SP/PPU/CYC，全部匹配
 时输出 `nestest: 8991 instructions matched`，否则打印首个差异并以非 0 退出。
-测试 ROM 用 `scripts/fetch-test-roms.sh` 下载到 `tests/roms/`（不入库）。
+`--hash` 输出最后一帧的 FNV-1a 64-bit 哈希；`--expect <ADDR>=<VALUE>` 在运行结束后
+检查 CPU 地址空间中的字节（可重复），用于测试 ROM 的结果校验。测试 ROM 用
+`scripts/fetch-test-roms.sh` / `scripts/fetch-ppu-test-roms.sh` 下载到 `tests/roms/`
+（不入库）。
 
 ## 测试
 
 - 单元测试在各模块内（`#[cfg(test)]`），覆盖地址/按键/帧缓冲、iNES/NES 2.0 解析、
   镜像与 trainer、NROM/PRG RAM 映射、总线映射/open bus/手柄移位寄存器、CPU 指令/
   标志/周期/BRK/NMI/IRQ、PPU 寄存器/调色板镜像/VBlank/NMI/背景渲染/sprite 0、
+  背景 palette hack、OAMADDR 归零、滚动/裁剪、奇数帧跳帧、OAM DMA、NMI 运行帧、
   合成背景帧哈希与 API 行为。
 - 无头 CLI 集成测试在 `crates/nes-headless/tests/cli.rs`（`CARGO_BIN_EXE` 运行真实
   二进制，校验 PPM 输出、nestest 匹配/不匹配与错误路径）。
@@ -168,7 +176,10 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --out frames/
     `aarch64-unknown-linux-ohos` 做 `cargo check`（平台预检，不链接）；
   - `rom-smoke`：用 `scripts/fetch-test-roms.sh` 下载 nestest（SHA-256 校验、镜像回退），
     再运行 `nes-headless --nestest`，要求 8,991 行全部匹配。
-- 额外的 PPU ROM 测试结果（本地运行，ROM 不入库）记录在 [ppu-tests.md](./ppu-tests.md)。
+  - `ppu-rom-tests`：用 `scripts/fetch-ppu-test-roms.sh` 下载 17 个 NROM PPU 测试 ROM，
+    再用 `scripts/run-ppu-test-roms.sh` 运行 300 帧，要求 `$F8 == 1`，并对其中 3 个
+    ROM 校验最终帧哈希。
+- 更完整的 PPU ROM 测试结果（含未在 CI 运行的项）记录在 [ppu-tests.md](./ppu-tests.md)。
 
 ## 下一阶段入口
 

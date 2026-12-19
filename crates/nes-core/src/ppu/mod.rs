@@ -128,6 +128,10 @@ impl Ppu {
             } else if self.scanline == 261 && (280..=304).contains(&self.dot) {
                 self.copy_vertical();
             }
+            if (257..=320).contains(&self.dot) {
+                // OAMADDR is forced to 0 during the sprite tile loading interval.
+                self.oam_addr = 0;
+            }
         }
 
         self.advance_dot(rendering_enabled);
@@ -182,8 +186,14 @@ impl Ppu {
 
     /// Write one byte to OAM during OAM DMA (increments OAMADDR).
     pub(crate) fn oam_dma_write(&mut self, value: u8) {
+        let value = if self.oam_addr & 0x03 == 2 {
+            value & 0xE3
+        } else {
+            value
+        };
         self.oam[usize::from(self.oam_addr)] = value;
         self.oam_addr = self.oam_addr.wrapping_add(1);
+        self.io_bus = value;
     }
 
     pub(crate) fn cpu_read(
@@ -207,7 +217,10 @@ impl Ppu {
                 result
             }
             4 => {
-                let value = self.oam[usize::from(self.oam_addr)];
+                let mut value = self.oam[usize::from(self.oam_addr)];
+                if self.oam_addr & 0x03 == 2 {
+                    value &= 0xE3;
+                }
                 self.io_bus = value;
                 value
             }
@@ -248,7 +261,12 @@ impl Ppu {
             2 => {}
             3 => self.oam_addr = value,
             4 => {
-                self.oam[usize::from(self.oam_addr)] = value;
+                let masked = if self.oam_addr & 0x03 == 2 {
+                    value & 0xE3
+                } else {
+                    value
+                };
+                self.oam[usize::from(self.oam_addr)] = masked;
                 self.oam_addr = self.oam_addr.wrapping_add(1);
             }
             5 => {

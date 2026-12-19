@@ -2,8 +2,8 @@
 
 - 日期：2026-12-19
 - ROM 来源：<https://github.com/christopherpow/nes-test-roms>（第三方测试 ROM，不提交进仓库）
-- 运行方式：无头模拟器（`nes-headless` 或读取 `$F8`/`$6000`/`$6004` 结果的临时探针），
-  ROM 放在本地的 `/tmp/ppu_tests/`。
+- 运行方式：无头模拟器（`nes-headless --frames --expect --hash`；部分旧测试用临时探针
+  读取 `$6000`/`$6004` 或画面），ROM 放在本地测试目录。
 - 结果中的数字是测试 ROM 的失败码；`1`/`Passed` 表示该 ROM 通过。
 
 ## 通过
@@ -43,8 +43,18 @@
   完整的 PRG RAM/NES 2.0 字段与更多 mapper 仍在 C4。
 - PPU 渲染采用“行首滚动快照 + 逐像素合成”，尚未实现硬件 shift-register 流水线；
   行中滚动写入、渲染期间 `$2007` 访问和 sprite overflow 硬件 bug 属于 C2 已知限制。
-- 这些 ROM 测试当前不在 CI 中运行；CI 继续用 nestest 的 8,991 行作为门禁，PPU 的
-  核心行为由 `cargo test` 中的单元测试覆盖。后续可将本表接入 CI。
+- 自动化：CI 的 `ppu-rom-tests` job 会下载并运行上表通过项中的 17 个 NROM ROM
+  （sprite_hit 01–11、vbl_nmi_timing 1–4、sprite_overflow 1/5），用
+  `nes-headless --expect 0x00F8=0x01` 检查结果，并对其中的 3 个 ROM 校验最终帧哈希：
+
+  | ROM（300 帧） | 最终帧 FNV-1a 哈希 |
+  |---|---|
+  | `sprite_hit_01.nes` | `0x4d415fb98dc47a71` |
+  | `vbl_1.frame_basics.nes` | `0xfca89f12905c8805` |
+  | `overflow_1.Basics.nes` | `0x85c240bfc17a69e5` |
+
+  运行脚本：`scripts/fetch-ppu-test-roms.sh`、`scripts/run-ppu-test-roms.sh`。
+  PPU 的核心行为同时由 `cargo test` 中的单元/集成测试覆盖。
 
 ## 问题性质判定（开发文档记录）
 

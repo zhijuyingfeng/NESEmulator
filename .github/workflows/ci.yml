@@ -60,3 +60,16 @@ jobs:
         run: ./scripts/fetch-test-roms.sh
       - name: Run headless against nestest
         run: cargo run -q -p nes-headless -- --nestest --rom tests/roms/nestest.nes
+
+  ppu-rom-tests:
+    name: PPU test ROMs (NROM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch PPU test ROMs
+        run: ./scripts/fetch-ppu-test-roms.sh
+      - name: Build headless (release)
+        run: cargo build --release -p nes-headless
+      - name: Run PPU test ROMs
+        run: ./scripts/run-ppu-test-roms.sh

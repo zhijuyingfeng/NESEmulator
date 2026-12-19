@@ -890,13 +890,13 @@ impl Cpu {
         // 256 bytes, one read + one write cycle each, plus 1 or 2 alignment
         // cycles depending on CPU cycle parity.
         let total_cycles = if self.cycles % 2 == 0 { 513 } else { 514 };
+        for _ in 512..total_cycles {
+            self.idle_cycle(bus);
+        }
         for byte in 0u16..256 {
             let addr = CpuAddr::new((u16::from(page) << 8) | byte);
             let value = self.read_cycle(bus, addr);
             bus.oam_dma_write(value);
-            self.idle_cycle(bus);
-        }
-        for _ in 512..total_cycles {
             self.idle_cycle(bus);
         }
     }

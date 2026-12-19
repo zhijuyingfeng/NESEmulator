@@ -134,12 +134,146 @@ fn renders_background_tile_and_palette() {
 fn render_disabled_produces_backdrop_color() {
     let (mut ppu, mut mapper, mut cart) = test_ppu();
     write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F00, &[0x0F]);
+    // Point v at a nametable address so the background-palette hack is not
+    // active; only then is the backdrop ($3F00) shown.
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
     tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
 
     let expected = crate::ppu::palette::rgb(0x0F, false, 0);
     let pixels = ppu.frame().pixels();
     assert_eq!(&pixels[0..3], &expected);
     assert_eq!(pixels[3], 255);
+}
+
+#[test]
+fn render_disabled_uses_palette_address_from_v() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    write_ppu(&mut ppu, mapper.as_mut(), &mut cart, 0x3F05, &[0x16]);
+    ppu.cpu_write(6, 0x3F, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x05, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x00, mapper.as_mut(), &mut cart);
+
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+
+    let expected = crate::ppu::palette::rgb(0x16, false, 0);
+    let pixels = ppu.frame().pixels();
+    assert_eq!(&pixels[0..3], &expected);
+    assert_eq!(pixels[3], 255);
+}
+
+#[test]
+fn oam_addr_is_reset_during_rendering() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    ppu.cpu_write(3, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(4, 0xAA, mapper.as_mut(), &mut cart); // OAM[0]
+    ppu.cpu_write(3, 0x05, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(4, 0xBB, mapper.as_mut(), &mut cart); // OAM[5]
+    ppu.cpu_write(3, 0x05, mapper.as_mut(), &mut cart); // leave OAMADDR = 5
+    ppu.cpu_write(1, 0x18, mapper.as_mut(), &mut cart); // enable BG + sprites
+
+    while !ppu.frame_complete() {
+        ppu.tick(mapper.as_mut(), &mut cart);
+    }
+    assert_eq!(ppu.oam_addr, 0);
+    assert_eq!(ppu.cpu_read(4, mapper.as_mut(), &mut cart), 0xAA);
+}
+
+fn setup_two_tile_scene(ppu: &mut Ppu, mapper: &mut dyn Mapper, cart: &mut Cartridge) {
+    let mut color1 = vec![0xFF; 8];
+    color1.extend_from_slice(&[0x00; 8]);
+    let mut color2 = vec![0x00; 8];
+    color2.extend_from_slice(&[0xFF; 8]);
+    write_ppu(ppu, mapper, cart, 0x0010, &color1); // tile 1 -> color 1
+    write_ppu(ppu, mapper, cart, 0x0020, &color2); // tile 2 -> color 2
+
+    let mut nametable = vec![0x02; 960];
+    nametable[0] = 0x01; // tile 1 at (0, 0), tile 2 everywhere else
+    write_ppu(ppu, mapper, cart, 0x2000, &nametable);
+    write_ppu(
+        ppu,
+        mapper,
+        cart,
+        0x3F00,
+        &[0x0F, 0x16, 0x2A], // backdrop, palette 0 colors 1 and 2
+    );
+}
+
+#[test]
+fn scroll_v_and_fine_x_shift_background_tiles() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    setup_two_tile_scene(&mut ppu, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x0A, mapper.as_mut(), &mut cart);
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+    let pixels = ppu.frame().pixels();
+    assert_eq!(&pixels[0..3], &crate::ppu::palette::rgb(0x16, false, 0));
+    assert_eq!(
+        &pixels[8 * 4..8 * 4 + 3],
+        &crate::ppu::palette::rgb(0x2A, false, 0)
+    );
+
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    setup_two_tile_scene(&mut ppu, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(5, 0x04, mapper.as_mut(), &mut cart); // fine X = 4
+    ppu.cpu_write(1, 0x0A, mapper.as_mut(), &mut cart);
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+    let pixels = ppu.frame().pixels();
+    // With fine X=4, pixels 0-3 show tile 1 and pixel 4 is tile 2.
+    assert_eq!(&pixels[0..3], &crate::ppu::palette::rgb(0x16, false, 0));
+    assert_eq!(
+        &pixels[3 * 4..3 * 4 + 3],
+        &crate::ppu::palette::rgb(0x16, false, 0)
+    );
+    assert_eq!(
+        &pixels[4 * 4..4 * 4 + 3],
+        &crate::ppu::palette::rgb(0x2A, false, 0)
+    );
+}
+
+#[test]
+fn left_clip_hides_background_in_first_eight_pixels() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    setup_two_tile_scene(&mut ppu, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x20, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(6, 0x00, mapper.as_mut(), &mut cart);
+    ppu.cpu_write(1, 0x08, mapper.as_mut(), &mut cart); // BG on, left clip enabled
+    tick_n(&mut ppu, mapper.as_mut(), &mut cart, 341);
+    let pixels = ppu.frame().pixels();
+    assert_eq!(&pixels[0..3], &crate::ppu::palette::rgb(0x0F, false, 0));
+    assert_eq!(
+        &pixels[8 * 4..8 * 4 + 3],
+        &crate::ppu::palette::rgb(0x2A, false, 0)
+    );
+}
+
+#[test]
+fn odd_frames_skip_one_dot_when_rendering_enabled() {
+    let (mut ppu, mut mapper, mut cart) = test_ppu();
+    ppu.cpu_write(1, 0x08, mapper.as_mut(), &mut cart); // enable background
+
+    while !ppu.frame_complete() {
+        ppu.tick(mapper.as_mut(), &mut cart);
+    }
+    ppu.clear_frame_complete();
+
+    let mut first = 0usize;
+    while !ppu.frame_complete() {
+        ppu.tick(mapper.as_mut(), &mut cart);
+        first += 1;
+    }
+    ppu.clear_frame_complete();
+
+    let mut second = 0usize;
+    while !ppu.frame_complete() {
+        ppu.tick(mapper.as_mut(), &mut cart);
+        second += 1;
+    }
+
+    assert_eq!(first, second + 1);
 }
 
 #[test]

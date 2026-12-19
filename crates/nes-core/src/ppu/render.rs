@@ -18,9 +18,11 @@ impl Ppu {
         }
 
         let height: i16 = if self.control & 0x20 != 0 { 16 } else { 8 };
+        let first_sprite = usize::from(self.oam_addr) >> 2;
         let mut count = 0usize;
-        for index in 0..64usize {
-            let base = index * 4;
+        for offset in 0..64usize {
+            let sprite_index = (first_sprite + offset) & 63;
+            let base = sprite_index * 4;
             let y = self.oam[base];
             let row = self.scanline as i16 - i16::from(y) - 1;
             if row < 0 || row >= height {
@@ -32,7 +34,7 @@ impl Ppu {
             }
 
             let tile = self.oam[base + 1];
-            let attr = self.oam[base + 2];
+            let attr = self.oam[base + 2] & 0xE3;
             let x = self.oam[base + 3];
             let mut row = row as u8;
             if attr & 0x80 != 0 {
@@ -63,7 +65,7 @@ impl Ppu {
                 attr,
                 low,
                 high,
-                sprite_zero: index == 0,
+                sprite_zero: sprite_index == 0,
             };
             count += 1;
         }
@@ -117,7 +119,15 @@ impl Ppu {
             self.status |= 0x40;
         }
 
-        let palette_index = if bg_pixel == 0 {
+        let palette_index = if self.mask & 0x18 == 0 {
+            // "Background palette hack": with rendering off, the PPU outputs
+            // the palette entry addressed by v when v points at $3F00-$3FFF.
+            if self.v & 0x3F00 == 0x3F00 {
+                self.v & 0x001F
+            } else {
+                0
+            }
+        } else if bg_pixel == 0 {
             if sprite_pixel == 0 {
                 0
             } else {

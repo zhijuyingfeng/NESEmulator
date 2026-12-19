@@ -50,7 +50,8 @@ impl Emulator {
 
     /// Reset the emulated hardware.
     ///
-    /// CPU/PPU/APU reset behavior is added with those chips in C1/C2.
+    /// Resets PPU/framebuffer, mapper/controllers/open bus and runs the CPU
+    /// reset sequence. Internal CPU RAM is preserved, matching hardware.
     pub fn reset(&mut self) {
         self.bus.reset();
         self.cpu.reset(&mut self.bus);
@@ -227,5 +228,59 @@ mod tests {
         assert_eq!(emulator.cpu().a(), 0x42);
         assert_eq!(emulator.cpu().pc(), CpuAddr::new(0xC002));
         assert_eq!(emulator.cpu().cycles(), 9);
+    }
+
+    #[test]
+    fn oam_dma_transfers_page_and_stalls_cpu() {
+        let code = [0xA9, 0x02, 0x8D, 0x14, 0x40, 0xEA]; // LDA #$02; STA $4014; NOP
+        let mut rom = nrom_rom(0);
+        rom[16..16 + code.len()].copy_from_slice(&code);
+        rom[16 + 0x3FFC] = 0x00;
+        rom[16 + 0x3FFD] = 0xC0; // reset -> $C000
+
+        let mut emulator = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+        for index in 0..256u16 {
+            let value = (index as u8).wrapping_mul(3);
+            emulator
+                .bus_mut()
+                .cpu_write(CpuAddr::new(0x0200 + index), value);
+        }
+        emulator.bus_mut().cpu_write(CpuAddr::new(0x2003), 0x05);
+
+        emulator.step_instruction(); // LDA
+        emulator.step_instruction(); // STA $4014
+        assert_eq!(emulator.cpu().cycles(), 13);
+        emulator.step_instruction(); // DMA + NOP
+        assert_eq!(emulator.cpu().cycles(), 529); // 13 + 514 + 2
+        assert_eq!(emulator.cpu().pc(), CpuAddr::new(0xC006));
+
+        // OAMADDR is still 5 after the 256-byte wrap. OAM[5] holds page byte 0.
+        let first = emulator.bus_mut().cpu_read(CpuAddr::new(0x2004));
+        assert_eq!(first, 0);
+        emulator.bus_mut().cpu_write(CpuAddr::new(0x2003), 0x04);
+        let wrapped = emulator.bus_mut().cpu_read(CpuAddr::new(0x2004));
+        assert_eq!(wrapped, 255u8.wrapping_mul(3)); // page byte 255 wrapped to OAM[4]
+    }
+
+    #[test]
+    fn nmi_handler_runs_during_run_frame() {
+        let mut rom = nrom_rom(0);
+        // LDA #$80; STA $2000; JMP $C005
+        let code = [0xA9, 0x80, 0x8D, 0x00, 0x20, 0x4C, 0x05, 0xC0];
+        rom[16..16 + code.len()].copy_from_slice(&code);
+        // NMI handler at PRG offset $100 => CPU $8100: INC $10; RTI
+        rom[16 + 0x100] = 0xE6;
+        rom[16 + 0x101] = 0x10;
+        rom[16 + 0x102] = 0x40;
+        rom[16 + 0x3FFA] = 0x00;
+        rom[16 + 0x3FFB] = 0x81; // NMI vector -> $8100
+        rom[16 + 0x3FFC] = 0x00;
+        rom[16 + 0x3FFD] = 0xC0; // reset -> $C000
+
+        let mut emulator = Emulator::new(&rom, EmulatorConfig::default()).unwrap();
+        emulator.run_frame();
+        emulator.run_frame();
+        let count = emulator.bus_mut().cpu_read(CpuAddr::new(0x0010));
+        assert!(count > 0, "NMI handler did not run");
     }
 }

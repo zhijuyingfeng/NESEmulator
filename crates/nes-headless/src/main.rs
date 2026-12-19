@@ -1,9 +1,9 @@
 //! Headless verification tool (no UI dependencies).
 //!
 //! Loads an iNES/NES 2.0 ROM, runs the emulator core for a number of frames
-//! and optionally writes each frame as a binary PPM image. In C1 the CPU can
-//! be checked against a nestest golden log; `run_frame` still returns a blank
-//! frame until the PPU is implemented in C2.
+//! and optionally writes each frame as a binary PPM image or a frame hash.
+//! The CPU can be checked against a nestest golden log, and CPU memory can be
+//! checked with `--expect` (used by the PPU test-ROM runner).
 
 mod nestest;
 
@@ -13,7 +13,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use nes_core::{Emulator, EmulatorConfig, Frame};
+use nes_core::{CpuAddr, Emulator, EmulatorConfig, Frame};
 
 const USAGE: &str = "\
 Usage:
@@ -22,13 +22,16 @@ Usage:
 
 Load an iNES/NES 2.0 ROM and run the emulator core without a window.
 --nestest runs the CPU from $C000 and compares every instruction against a
-nestest golden log. Normal mode still returns blank frames until the PPU
-rendering path lands in C2.
+nestest golden log. Normal mode runs frames through the PPU and can report the
+frame hash or assert CPU memory values.
 
 Options:
   --rom <FILE>    Path to an iNES/NES 2.0 (.nes) file (required)
   --frames <N>    Number of frames to run (default: 1)
   --out <DIR>     Write each frame as binary PPM (P6): frame_000000.ppm, ...
+  --hash          Print an FNV-1a 64-bit hash of the last frame
+  --expect A=V    After running, check the CPU memory byte at A equals V
+                  (accepts 0x/$ hex or decimal; repeatable)
   --nestest       Run nestest golden-log comparison (CPU only)
   --log <FILE>    Golden log for --nestest (default: <rom>.log)
   -h, --help      Show this help
@@ -40,6 +43,8 @@ struct Args {
     out: Option<PathBuf>,
     nestest: bool,
     log: Option<PathBuf>,
+    hash: bool,
+    expects: Vec<(u16, u8)>,
 }
 
 fn main() -> ExitCode {
@@ -59,8 +64,8 @@ fn run() -> Result<(), String> {
     };
 
     if args.nestest {
-        if args.out.is_some() {
-            return Err("--out cannot be combined with --nestest".to_string());
+        if args.out.is_some() || args.hash || !args.expects.is_empty() {
+            return Err("--out/--hash/--expect cannot be combined with --nestest".to_string());
         }
         let log_path = args.log.unwrap_or_else(|| args.rom.with_extension("log"));
         return nestest::run(&args.rom, &log_path);
@@ -104,13 +109,31 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("failed to create {}: {error}", out_dir.display()))?;
     }
 
+    let mut last_hash = None;
     for index in 0..args.frames {
         let frame = emulator.run_frame();
+        last_hash = Some(frame_hash(frame));
         if let Some(out_dir) = &args.out {
             let path = out_dir.join(format!("frame_{index:06}.ppm"));
             write_ppm(&path, frame)
                 .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
         }
+    }
+
+    if args.hash {
+        match last_hash {
+            Some(hash) => println!("frame_hash 0x{hash:016x}"),
+            None => return Err("--hash requires --frames >= 1".to_string()),
+        }
+    }
+    for &(addr, expected) in &args.expects {
+        let actual = emulator.bus_mut().cpu_read(CpuAddr::new(addr));
+        if actual != expected {
+            return Err(format!(
+                "memory check failed at ${addr:04X}: got ${actual:02X}, expected ${expected:02X}"
+            ));
+        }
+        println!("memory ${addr:04X} = ${actual:02X} (expected)");
     }
 
     println!("Done.");
@@ -124,6 +147,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
     let mut out = None;
     let mut nestest = false;
     let mut log = None;
+    let mut hash = false;
+    let mut expects = Vec::new();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -138,6 +163,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
             "--out" => out = Some(PathBuf::from(next_value(&mut args, "--out")?)),
             "--nestest" => nestest = true,
             "--log" => log = Some(PathBuf::from(next_value(&mut args, "--log")?)),
+            "--hash" => hash = true,
+            "--expect" => {
+                let value = next_value(&mut args, "--expect")?;
+                expects.push(parse_expectation(&value)?);
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -149,12 +179,50 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Args>, String
         out,
         nestest,
         log,
+        hash,
+        expects,
     }))
 }
 
 fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
     args.next()
         .ok_or_else(|| format!("{flag} requires a value"))
+}
+
+fn parse_expectation(text: &str) -> Result<(u16, u8), String> {
+    let (address_text, value_text) = text
+        .split_once('=')
+        .ok_or_else(|| format!("invalid --expect '{text}' (expected ADDR=VALUE)"))?;
+    let address = parse_number(address_text)?;
+    let value = parse_number(value_text)?;
+    let address = u16::try_from(address)
+        .map_err(|_| format!("address out of range in --expect: {address:#x}"))?;
+    let value =
+        u8::try_from(value).map_err(|_| format!("value out of range in --expect: {value:#x}"))?;
+    Ok((address, value))
+}
+
+fn parse_number(text: &str) -> Result<u32, String> {
+    let text = text.trim();
+    if let Some(hex) = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .or_else(|| text.strip_prefix('$'))
+    {
+        u32::from_str_radix(hex, 16).map_err(|_| format!("invalid number '{text}'"))
+    } else {
+        text.parse::<u32>()
+            .map_err(|_| format!("invalid number '{text}'"))
+    }
+}
+
+fn frame_hash(frame: &Frame) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in frame.pixels() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 fn write_ppm(path: &Path, frame: &Frame) -> std::io::Result<()> {

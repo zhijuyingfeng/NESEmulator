@@ -17,3 +17,19 @@ https_proxy=http://proxy.example.com:8080 ./scripts/fetch-test-roms.sh  # 走代
 镜像：qmtpro.com（作者原始站点）、christopherpow/nes-test-roms 镜像、
 RustyNES 镜像。`nestest.log` 会先去除 CR（统一为 LF）再校验，因此各镜像
 的换行差异不影响结果。
+
+## fetch-ppu-test-roms.sh / run-ppu-test-roms.sh
+
+下载并运行 CI 使用的 NROM PPU 测试 ROM 集合（sprite_hit 01–11、
+vbl_nmi_timing 1–4、sprite_overflow 1/5）。文件下载到
+`tests/roms/ppu/`（已加入 `.gitignore`），每个文件都校验 SHA-256：
+
+```bash
+./scripts/fetch-ppu-test-roms.sh
+cargo build --release -p nes-headless
+./scripts/run-ppu-test-roms.sh
+```
+
+`run-ppu-test-roms.sh` 对每个 ROM 运行 300 帧，要求 `$F8 == 1`；其中
+`sprite_hit_01`、`vbl_1.frame_basics`、`overflow_1.Basics` 还校验最终帧的
+FNV-1a 哈希。

@@ -156,3 +156,62 @@ fn nestest_mode_compares_cpu_state_and_reports_mismatches() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn frame_hash_is_stable_and_expect_checks_memory() {
+    let dir = temp_dir("hash");
+    let rom_path = dir.join("test.nes");
+    fs::write(&rom_path, minimal_nrom()).expect("write test ROM");
+
+    let run = || {
+        headless()
+            .arg("--rom")
+            .arg(&rom_path)
+            .arg("--frames")
+            .arg("2")
+            .arg("--hash")
+            .arg("--expect")
+            .arg("0x00=0x00")
+            .output()
+            .expect("run nes-headless")
+    };
+
+    let first = run();
+    assert!(
+        first.status.success(),
+        "nes-headless failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_stdout = String::from_utf8_lossy(&first.stdout);
+    let first_hash = first_stdout
+        .lines()
+        .find(|line| line.starts_with("frame_hash "))
+        .unwrap_or_else(|| panic!("missing frame hash line: {first_stdout}"))
+        .to_string();
+    assert!(first_stdout.contains("memory $0000 = $00 (expected)"));
+
+    let second = run();
+    assert!(second.status.success());
+    let second_stdout = String::from_utf8_lossy(&second.stdout);
+    let second_hash = second_stdout
+        .lines()
+        .find(|line| line.starts_with("frame_hash "))
+        .unwrap_or_else(|| panic!("missing frame hash line: {second_stdout}"))
+        .to_string();
+    assert_eq!(first_hash, second_hash);
+
+    let mismatch = headless()
+        .arg("--rom")
+        .arg(&rom_path)
+        .arg("--frames")
+        .arg("1")
+        .arg("--expect")
+        .arg("0x00=0x01")
+        .output()
+        .expect("run nes-headless");
+    assert!(!mismatch.status.success());
+    let stderr = String::from_utf8_lossy(&mismatch.stderr);
+    assert!(stderr.contains("memory check failed"), "stderr: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

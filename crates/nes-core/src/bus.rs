@@ -67,6 +67,10 @@ pub struct Bus {
     open_bus: u8,
     ppu: Ppu,
     oam_dma: Option<u8>,
+    #[cfg(test)]
+    pub(crate) read_log: Vec<CpuAddr>,
+    #[cfg(test)]
+    pub(crate) write_log: Vec<(CpuAddr, u8)>,
 }
 
 impl Bus {
@@ -81,11 +85,17 @@ impl Bus {
             open_bus: 0,
             ppu: Ppu::new(),
             oam_dma: None,
+            #[cfg(test)]
+            read_log: Vec::new(),
+            #[cfg(test)]
+            write_log: Vec::new(),
         })
     }
 
     /// Perform a CPU read and update the open-bus latch.
     pub fn cpu_read(&mut self, addr: CpuAddr) -> u8 {
+        #[cfg(test)]
+        self.read_log.push(addr);
         let value = match addr.get() {
             0x0000..=0x1FFF => self.ram[usize::from(addr.get()) & RAM_MASK],
             0x2000..=0x3FFF => self.ppu_register_read(addr),
@@ -106,6 +116,8 @@ impl Bus {
 
     /// Perform a CPU write and update the open-bus latch.
     pub fn cpu_write(&mut self, addr: CpuAddr, value: u8) {
+        #[cfg(test)]
+        self.write_log.push((addr, value));
         match addr.get() {
             0x0000..=0x1FFF => {
                 self.ram[usize::from(addr.get()) & RAM_MASK] = value;
@@ -198,6 +210,14 @@ impl Bus {
     /// Consume a pending PPU NMI request.
     pub(crate) fn take_nmi(&mut self) -> bool {
         self.ppu.take_nmi()
+    }
+
+    /// Combined level-sensitive IRQ line from APU and mapper IRQ sources.
+    ///
+    /// C1 has no IRQ sources wired yet; C3 adds the APU frame/DMC IRQs and C4
+    /// adds mapper IRQs.
+    pub(crate) fn irq_line(&self) -> bool {
+        false
     }
 
     /// Consume a pending OAM DMA request.

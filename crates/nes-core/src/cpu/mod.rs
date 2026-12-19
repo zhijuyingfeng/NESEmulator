@@ -33,6 +33,7 @@ pub struct Cpu {
     cycles: u64,
     nmi_pending: bool,
     irq_line: bool,
+    irq_pending: bool,
     halted: bool,
 }
 
@@ -49,6 +50,7 @@ impl Cpu {
             cycles: 0,
             nmi_pending: false,
             irq_line: false,
+            irq_pending: false,
             halted: false,
         }
     }
@@ -64,6 +66,7 @@ impl Cpu {
         self.cycles = 0;
         self.nmi_pending = false;
         self.irq_line = false;
+        self.irq_pending = false;
         self.halted = false;
 
         for _ in 0..7 {
@@ -85,16 +88,42 @@ impl Cpu {
         }
         if self.nmi_pending {
             self.nmi_pending = false;
+            self.irq_pending = false;
             self.service_interrupt(bus, 0xFFFA);
             return;
         }
-        if self.irq_line && !self.flag(FLAG_INTERRUPT_DISABLE) {
+        if self.irq_pending {
+            self.irq_pending = false;
             self.service_interrupt(bus, 0xFFFE);
             return;
         }
 
+        let pre_instruction_i = self.flag(FLAG_INTERRUPT_DISABLE);
         let opcode = self.fetch_byte(bus);
-        self.execute(bus, OPCODES[usize::from(opcode)]);
+        let op = OPCODES[usize::from(opcode)];
+        let is_rti = op.mnemonic == Mnemonic::RTI;
+        let is_brk = op.mnemonic == Mnemonic::BRK;
+        self.execute(bus, op);
+
+        if self.halted {
+            self.irq_pending = false;
+        } else if is_brk {
+            // BRK is an interrupt entry; its I-flag update happens immediately
+            // and no IRQ may preempt the first handler instruction.
+            self.irq_pending = false;
+        } else {
+            // The CPU polls IRQ during the penultimate cycle. CLI/SEI/PLP
+            // change I on the last cycle, so that change affects recognition
+            // one instruction later. RTI is the exception: its restored I
+            // participates in the poll.
+            let polled_i = if is_rti {
+                self.flag(FLAG_INTERRUPT_DISABLE)
+            } else {
+                pre_instruction_i
+            };
+            let line = self.irq_line || bus.irq_line();
+            self.irq_pending = line && !polled_i;
+        }
     }
 
     /// Latch an NMI request (edge-triggered). Serviced at the next boundary.
@@ -500,8 +529,8 @@ impl Cpu {
                 let result = (temp >> 1) | carry_in;
                 self.a = result;
                 self.set_nz(result);
-                self.set_flag(FLAG_CARRY, temp & 0x40 != 0);
-                self.set_flag(FLAG_OVERFLOW, ((temp >> 6) ^ (temp >> 5)) & 1 != 0);
+                self.set_flag(FLAG_CARRY, result & 0x40 != 0);
+                self.set_flag(FLAG_OVERFLOW, ((result >> 6) ^ (result >> 5)) & 1 != 0);
             }
             AXS => {
                 let value = self.fetch_byte(bus);

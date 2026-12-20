@@ -107,6 +107,10 @@ pub struct NesApp {
     open_dialog: Option<Receiver<Result<Option<PathBuf>, String>>>,
     show_about: bool,
     fullscreen: bool,
+    window: Option<sdl3::video::Window>,
+    window_focused: bool,
+    gamepad_button_seen_since_load: bool,
+    detached_logged: bool,
     running: bool,
     pending_fullscreen: Option<bool>,
     pending_title: Option<String>,
@@ -154,6 +158,10 @@ impl NesApp {
             open_dialog: None,
             show_about: false,
             fullscreen,
+            window: None,
+            window_focused: true,
+            gamepad_button_seen_since_load: false,
+            detached_logged: false,
             running: true,
             pending_fullscreen: None,
             pending_title: None,
@@ -171,6 +179,7 @@ impl NesApp {
             }
             Err(error) => {
                 self.gamepad_error = Some(format!("gamepad subsystem: {error}"));
+                self.log_event(&format!("gamepad subsystem error: {error}"));
             }
         }
         if let Ok(subsystem) = sdl.joystick() {
@@ -214,6 +223,11 @@ impl NesApp {
 
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// The window the native file dialog should be modal for.
+    pub fn set_window(&mut self, window: sdl3::video::Window) {
+        self.window = Some(window);
     }
 
     /// Deterministic smoke mode: one emulated frame per UI frame, never paused.
@@ -287,6 +301,20 @@ impl NesApp {
                 win_event: WindowEvent::CloseRequested,
                 ..
             } => self.running = false,
+            Event::Window {
+                win_event: WindowEvent::FocusGained,
+                ..
+            } => {
+                self.window_focused = true;
+                self.log_event("window focus gained");
+            }
+            Event::Window {
+                win_event: WindowEvent::FocusLost,
+                ..
+            } => {
+                self.window_focused = false;
+                self.log_event("window focus lost");
+            }
             Event::GamepadAdded { .. }
             | Event::GamepadRemoved { .. }
             | Event::JoyDeviceAdded { .. }
@@ -307,13 +335,19 @@ impl NesApp {
 
     /// True when a controller is present in SDL but no player slot holds it.
     fn gamepad_detached_but_present(&self) -> bool {
-        let Some(subsystem) = &self.gamepad_subsystem else {
-            return false;
-        };
-        let any = subsystem
-            .gamepads()
-            .map(|ids| !ids.is_empty())
-            .unwrap_or(false);
+        let mut any = false;
+        if let Some(subsystem) = &self.gamepad_subsystem {
+            any |= subsystem
+                .gamepads()
+                .map(|ids| !ids.is_empty())
+                .unwrap_or(false);
+        }
+        if let Some(subsystem) = &self.joystick_subsystem {
+            any |= subsystem
+                .joysticks()
+                .map(|ids| !ids.is_empty())
+                .unwrap_or(false);
+        }
         any && self
             .gamepads
             .slots()
@@ -353,7 +387,7 @@ impl NesApp {
             &filters,
             self.dirs.config_dir.to_str(),
             false,
-            None::<&sdl3::video::Window>,
+            self.window.as_ref(),
             Box::new(move |files, _filter| {
                 let outcome = match files {
                     Ok(mut paths) => Ok(paths.drain(..).next()),
@@ -377,16 +411,23 @@ impl NesApp {
     }
 
     /// Append a diagnostic line to `<data dir>/nes-app.log`.
+    ///
+    /// The file is rotated to `nes-app.log.1` once it exceeds 512 KiB so a
+    /// long-running session cannot grow it without bound.
     fn log_event(&self, message: &str) {
         use std::io::Write;
         let path = self.dirs.log_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 512 * 1024) {
+            let _ = std::fs::rename(&path, path.with_extension("log.1"));
+        }
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
+        let message = message.replace(['\n', '\r'], " ");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -416,6 +457,7 @@ impl NesApp {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.rom_error = Some(format!("{}: {error}", path.display()));
+                self.log_event(&format!("read failed {}: {error}", path.display()));
                 return false;
             }
         };
@@ -425,9 +467,8 @@ impl NesApp {
             region: self.settings.region.to_region(),
             sample_rate: self.audio_rate().unwrap_or(self.settings.sample_rate),
         };
-        // A ROM switch re-opens the controllers after the new cartridge is in
-        // place; a dropped or stale SDL handle would otherwise leave the new
-        // ROM without input until the next hot-plug event.
+        // Re-scan the controllers on ROM switch: this prunes disconnected
+        // slots and fills any empty player slot (a connected handle is kept).
         self.refresh_gamepad();
         match Emulator::new(&rom, config) {
             Ok(emulator) => {
@@ -455,6 +496,7 @@ impl NesApp {
                     .unwrap_or("ROM");
                 self.pending_title = Some(format!("NES Emulator - {name}"));
                 self.set_status(&format!("loaded {}", path.display()));
+                self.gamepad_button_seen_since_load = false;
                 self.log_event(&format!(
                     "loaded {} ({})",
                     path.display(),
@@ -523,6 +565,14 @@ impl NesApp {
             image = Arc::clone(image_arc);
             if let Some(audio) = &mut self.audio {
                 audio.drain_from(emulator, &mut self.audio_scratch, volume);
+            }
+        }
+        if !capture && !self.gamepad_button_seen_since_load {
+            let pressed = self.gamepads.buttons(0, &self.settings.keys)
+                | self.gamepads.buttons(1, &self.settings.keys);
+            if !pressed.is_empty() {
+                self.gamepad_button_seen_since_load = true;
+                self.log_event("first gamepad button after load");
             }
         }
         let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -800,9 +850,17 @@ impl NesApp {
         self.gamepad_scan_counter = self.gamepad_scan_counter.wrapping_add(1);
         if self.gamepad_scan_counter.is_multiple_of(60) {
             self.refresh_gamepad();
-            if self.gamepad_detached_but_present() {
-                self.log_event("gamepad present in SDL but no slot assigned");
+            // Log only on state transitions (and once per second at most) so
+            // a permanently unopenable controller cannot fill the log.
+            let detached = self.gamepad_detached_but_present();
+            if detached && !self.detached_logged {
+                self.log_event(&format!(
+                    "gamepad present in SDL but no slot assigned (focused={}, {})",
+                    self.window_focused,
+                    self.describe_gamepads()
+                ));
             }
+            self.detached_logged = detached;
         }
 
         // Frame pacing: step the emulator according to elapsed wall time.

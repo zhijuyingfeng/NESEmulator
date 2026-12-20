@@ -134,6 +134,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut event_pump = sdl.event_pump()?;
     let mut app = NesApp::new(settings, dirs, &sdl);
+    app.set_window(window.window().clone());
     if args.smoke_frames.is_some() {
         app.set_smoke_mode();
     }

@@ -110,6 +110,7 @@ pub struct NesApp {
     window: Option<sdl3::video::Window>,
     window_focused: bool,
     gamepad_button_seen_since_load: bool,
+    gamepad_buttons_prev: Buttons,
     detached_logged: bool,
     running: bool,
     pending_fullscreen: Option<bool>,
@@ -161,6 +162,7 @@ impl NesApp {
             window: None,
             window_focused: true,
             gamepad_button_seen_since_load: false,
+            gamepad_buttons_prev: Buttons::empty(),
             detached_logged: false,
             running: true,
             pending_fullscreen: None,
@@ -227,6 +229,7 @@ impl NesApp {
 
     /// The window the native file dialog should be modal for.
     pub fn set_window(&mut self, window: sdl3::video::Window) {
+        self.window_focused = window.has_input_focus();
         self.window = Some(window);
     }
 
@@ -348,11 +351,7 @@ impl NesApp {
                 .map(|ids| !ids.is_empty())
                 .unwrap_or(false);
         }
-        any && self
-            .gamepads
-            .slots()
-            .iter()
-            .all(|slot| slot.name().is_none())
+        any && self.gamepads.slots().iter().all(|slot| !slot.has_device())
     }
 
     /// Save settings on shutdown.
@@ -497,6 +496,7 @@ impl NesApp {
                 self.pending_title = Some(format!("NES Emulator - {name}"));
                 self.set_status(&format!("loaded {}", path.display()));
                 self.gamepad_button_seen_since_load = false;
+                self.gamepad_buttons_prev = Buttons::empty();
                 self.log_event(&format!(
                     "loaded {} ({})",
                     path.display(),
@@ -567,14 +567,20 @@ impl NesApp {
                 audio.drain_from(emulator, &mut self.audio_scratch, volume);
             }
         }
-        if !capture && !self.gamepad_button_seen_since_load {
-            let pressed = self.gamepads.buttons(0, &self.settings.keys)
-                | self.gamepads.buttons(1, &self.settings.keys);
-            if !pressed.is_empty() {
-                self.gamepad_button_seen_since_load = true;
-                self.log_event("first gamepad button after load");
-            }
+        let pressed = if capture {
+            Buttons::empty()
+        } else {
+            self.gamepads.buttons(0, &self.settings.keys)
+                | self.gamepads.buttons(1, &self.settings.keys)
+        };
+        if !self.gamepad_button_seen_since_load
+            && !pressed.is_empty()
+            && self.gamepad_buttons_prev.is_empty()
+        {
+            self.gamepad_button_seen_since_load = true;
+            self.log_event("first gamepad button after load");
         }
+        self.gamepad_buttons_prev = pressed;
         let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
         self.frame_ms = if self.frame_ms <= 0.0 {
             elapsed_ms

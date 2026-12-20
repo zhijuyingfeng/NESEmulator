@@ -262,6 +262,11 @@ impl GamepadSlot {
         self.name.clone()
     }
 
+    /// Whether an SDL handle is currently held (independent of its name).
+    pub fn has_device(&self) -> bool {
+        self.gamepad.is_some() || self.joystick.is_some()
+    }
+
     pub fn is_raw_joystick(&self) -> bool {
         self.gamepad.is_none() && self.joystick.is_some()
     }

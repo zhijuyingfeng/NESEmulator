@@ -290,7 +290,10 @@ impl NesApp {
             Event::GamepadAdded { .. }
             | Event::GamepadRemoved { .. }
             | Event::JoyDeviceAdded { .. }
-            | Event::JoyDeviceRemoved { .. } => self.refresh_gamepad(),
+            | Event::JoyDeviceRemoved { .. } => {
+                self.refresh_gamepad();
+                self.log_event(&format!("hotplug ({})", self.describe_gamepads()));
+            }
             _ => {}
         }
     }
@@ -300,6 +303,22 @@ impl NesApp {
             self.gamepad_subsystem.as_ref(),
             self.joystick_subsystem.as_ref(),
         );
+    }
+
+    /// True when a controller is present in SDL but no player slot holds it.
+    fn gamepad_detached_but_present(&self) -> bool {
+        let Some(subsystem) = &self.gamepad_subsystem else {
+            return false;
+        };
+        let any = subsystem
+            .gamepads()
+            .map(|ids| !ids.is_empty())
+            .unwrap_or(false);
+        any && self
+            .gamepads
+            .slots()
+            .iter()
+            .all(|slot| slot.name().is_none())
     }
 
     /// Save settings on shutdown.
@@ -357,6 +376,39 @@ impl NesApp {
         });
     }
 
+    /// Append a diagnostic line to `<data dir>/nes-app.log`.
+    fn log_event(&self, message: &str) {
+        use std::io::Write;
+        let path = self.dirs.log_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(file, "{timestamp} {message}");
+        }
+    }
+
+    fn describe_gamepads(&self) -> String {
+        self.gamepads
+            .slots()
+            .iter()
+            .enumerate()
+            .map(|(port, slot)| match slot.name() {
+                Some(name) => format!("P{}={name}", port + 1),
+                None => format!("P{}=none", port + 1),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Load a ROM; returns false (keeping the current machine running) on
     /// failure.
     fn load_rom(&mut self, path: &Path) -> bool {
@@ -373,6 +425,10 @@ impl NesApp {
             region: self.settings.region.to_region(),
             sample_rate: self.audio_rate().unwrap_or(self.settings.sample_rate),
         };
+        // A ROM switch re-opens the controllers after the new cartridge is in
+        // place; a dropped or stale SDL handle would otherwise leave the new
+        // ROM without input until the next hot-plug event.
+        self.refresh_gamepad();
         match Emulator::new(&rom, config) {
             Ok(emulator) => {
                 self.rom_hash = crate::settings::rom_hash(&rom);
@@ -399,10 +455,16 @@ impl NesApp {
                     .unwrap_or("ROM");
                 self.pending_title = Some(format!("NES Emulator - {name}"));
                 self.set_status(&format!("loaded {}", path.display()));
+                self.log_event(&format!(
+                    "loaded {} ({})",
+                    path.display(),
+                    self.describe_gamepads()
+                ));
                 true
             }
             Err(error) => {
                 self.rom_error = Some(format!("{}: {error}", path.display()));
+                self.log_event(&format!("load failed {}: {error}", path.display()));
                 false
             }
         }
@@ -419,6 +481,7 @@ impl NesApp {
         if let Some(emulator) = &mut self.emulator {
             emulator.reset();
             self.set_status("reset");
+            self.log_event(&format!("reset ({})", self.describe_gamepads()));
         }
     }
 
@@ -737,6 +800,9 @@ impl NesApp {
         self.gamepad_scan_counter = self.gamepad_scan_counter.wrapping_add(1);
         if self.gamepad_scan_counter.is_multiple_of(60) {
             self.refresh_gamepad();
+            if self.gamepad_detached_but_present() {
+                self.log_event("gamepad present in SDL but no slot assigned");
+            }
         }
 
         // Frame pacing: step the emulator according to elapsed wall time.

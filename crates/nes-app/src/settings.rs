@@ -685,6 +685,11 @@ impl DataDirs {
         self.config_dir.join("settings.json")
     }
 
+    /// Diagnostic log path (appended on ROM load/reset).
+    pub fn log_path(&self) -> PathBuf {
+        self.config_dir.join("nes-app.log")
+    }
+
     /// Per-ROM save-state path keyed by the cartridge fingerprint.
     pub fn save_path(&self, fingerprint: u64, slot: u8) -> PathBuf {
         self.save_dir

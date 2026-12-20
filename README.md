@@ -5,6 +5,7 @@ core API 保持兼容（0.2.0 新增音频采样率切换 API；0.3.0 改输入/
 2C02 PPU、APU 2A03、区域调度（NTSC/PAL/Dendy）、完整版本化存档/读档与帧循环。
 **F0 桌面前端 MVP** 已实现（`crates/nes-app`，SDL3 窗口/输入/音频 + egui UI，
 打开 ROM、暂停、重置、全屏、缩放、音量、键位/手柄映射、存档/读档、设置持久化）。
+桌面端会在数据目录写入 `nes-app.log` 诊断日志（ROM 加载、重置、手柄热插拔）；
 桌面端支持键盘与最多两个 SDL3 手柄（分别驱动 NES 两个控制器端口；Web 端同样支持
 两个 Gamepad）。**F1 桌面发布** 已实现：图标、Linux deb/AppImage、Windows zip/Inno Setup 安装器
 （含 `.nes` 文件关联）、macOS `.app`/dmg（可选签名与公证），以及三平台 CI 构建与

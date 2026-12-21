@@ -556,6 +556,8 @@ pub struct AppSettings {
     pub sample_rate: u32,
     pub recent_rom: Option<PathBuf>,
     pub keys: KeyMap,
+    /// On-screen touch gamepad (default on for Android/touch devices).
+    pub touch_controls: bool,
 }
 
 impl Default for AppSettings {
@@ -568,6 +570,7 @@ impl Default for AppSettings {
             sample_rate: 48_000,
             recent_rom: None,
             keys: KeyMap::default(),
+            touch_controls: cfg!(target_os = "android"),
         }
     }
 }

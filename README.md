@@ -12,7 +12,10 @@ core API 保持兼容（0.2.0 新增音频采样率切换 API；0.3.0 改输入/
 tag 发布流程。**F2 Web** 已实现：`crates/nes-web`（wasm-bindgen 导出）+ `web/`
 静态前端（Canvas、WebAudio、IndexedDB 存档、键盘/手柄/触屏输入），CI 用
 Chromium/Firefox/WebKit 冒烟并部署到 GitHub Pages。浏览器下限为 Safari/iOS 15+、
-Chrome 96+、Firefox 79+。
+Chrome 96+、Firefox 79+。**F3 Android** 已实现（本地 arm64 构建验证；真机验收待完成）：
+`android/` Gradle + SDLActivity 工程、`cargo-ndk` 构建脚本、SAF 文件导入、触屏
+虚拟手柄、生命周期处理、AAudio 低延迟、APK/AAB 签名与 CI 产物；详见
+[docs/f3-android.md](docs/f3-android.md)。
 
 ## 构建与测试
 
@@ -33,9 +36,13 @@ bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 # Web 前端（需要 wasm32-unknown-unknown 与 wasm-bindgen CLI 0.2.130）
 ./scripts/build-web.sh            # 输出 dist/web
 ./scripts/serve-web.sh            # http://localhost:8080/
+
+# Android（需要 JDK 17+、Android SDK/NDK、cargo-ndk 与 Rust Android 目标）
+./scripts/build-android.sh        # 输出 dist/android 的 release APK + AAB
 ```
 
 发布：推送 `v*` tag 触发 CI 打包并创建 GitHub Release（三平台产物 + Web 静态包 +
+Android APK/AAB +
 `SHA256SUMS`）；当前版本见 [v0.4.0](https://github.com/zhijuyingfeng/NESEmulator/releases/tag/v0.4.0)。
 产物要求：Linux glibc ≥ 2.35（在 Ubuntu 22.04 上构建）、Windows 10+ x64（随包携带
 `vcruntime140.dll`）、macOS 11+ arm64（Intel 需在 x86_64 主机上构建）。
@@ -62,6 +69,7 @@ bash scripts/package-macos.sh     # .app + zip + dmg（可选签名/公证）
 - [F0 桌面前端](docs/f0-desktop.md)
 - [F1 桌面发布](docs/f1-desktop.md)
 - [F2 Web 前端](docs/f2-web.md)
+- [F3 Android](docs/f3-android.md)
 - [代码审查修复（0.4.0）](docs/review-0.4.0.md)
 - [ADR 0002：Web 前端选型](docs/adr/0002-web-frontend.md)
 - [ADR 0001：F0 前端选型](docs/adr/0001-f0-desktop-frontend.md)

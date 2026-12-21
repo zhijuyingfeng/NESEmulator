@@ -209,7 +209,15 @@
 
 ### F3：Android
 
-- Gradle + SDLActivity、`cargo-ndk`、SAF 导入、触屏手柄、生命周期、AAudio 延迟、APK/AAB 签名。
+- 状态：**实现完成，真机验收待完成**（2026-12-21，见
+  [f3-android.md](./f3-android.md)）：`android/` Gradle + SDLActivity 工程、
+  `scripts/build-android.sh`（cargo-ndk）、SAF 文件导入与 `ACTION_VIEW` 打开、
+  触屏虚拟手柄、生命周期、AAudio 低延迟、release APK/AAB 与可选签名、CI
+  `android` job。本地已验证 arm64-v8a 交叉编译、debug/release APK 与 AAB；
+  CI 配置为构建 arm64-v8a/armeabi-v7a/x86_64（待 CI 运行）。当前环境没有 Android 真机/模拟器，
+  真机（含低端机）可玩性、音频延迟与生命周期仍需人工验收。
+- 原计划：Gradle + SDLActivity、`cargo-ndk`、SAF 导入、触屏手柄、生命周期、
+  AAudio 延迟、APK/AAB 签名。
 
 退出标准：真机（含低端机）可玩、可存档、可导入 ROM。
 

@@ -13,7 +13,7 @@ use egui_sdl3::egui::{self, Color32, ColorImage, Context, Key, TextureHandle, Te
 use nes_core::{Buttons, Emulator, EmulatorConfig, Frame};
 
 use crate::audio::AudioOutput;
-use crate::input::{Gamepads, apply_input};
+use crate::input::{Gamepads, apply_input, touch_buttons};
 use crate::settings::{
     AppSettings, DataDirs, GameKey, GamepadBinding, GamepadButtonName, KeyMap, PadButton,
     RegionSetting, atomic_write,
@@ -86,6 +86,12 @@ pub struct NesApp {
     gamepad_subsystem: Option<sdl3::GamepadSubsystem>,
     joystick_subsystem: Option<sdl3::JoystickSubsystem>,
     gamepad_scan_counter: u32,
+    /// Active touch points (finger id, normalized x/y) for the on-screen pad.
+    touch_points: Vec<(u64, f32, f32)>,
+    backgrounded: bool,
+    /// Side panel visibility. Hidden by default on Android so the game gets
+    /// the whole landscape screen; toggle with the "Menu" button.
+    panel_open: bool,
 
     /// Accumulated wall time not yet given to the emulator, for frame pacing.
     frame_accumulator: f64,
@@ -143,6 +149,9 @@ impl NesApp {
             gamepad_subsystem: None,
             joystick_subsystem: None,
             gamepad_scan_counter: 0,
+            touch_points: Vec::new(),
+            backgrounded: false,
+            panel_open: !cfg!(target_os = "android"),
             frame_accumulator: 0.0,
             last_tick: Instant::now(),
             frame_ms: 0.0,
@@ -318,6 +327,40 @@ impl NesApp {
                 self.window_focused = false;
                 self.log_event("window focus lost");
             }
+            Event::FingerDown {
+                finger_id, x, y, ..
+            }
+            | Event::FingerMotion {
+                finger_id, x, y, ..
+            } => {
+                let point = (*finger_id, *x, *y);
+                if let Some(existing) = self
+                    .touch_points
+                    .iter_mut()
+                    .find(|(id, _, _)| *id == *finger_id)
+                {
+                    *existing = point;
+                } else {
+                    self.touch_points.push(point);
+                }
+            }
+            Event::FingerUp { finger_id, .. } | Event::FingerCanceled { finger_id, .. } => {
+                self.touch_points.retain(|(id, _, _)| id != finger_id);
+            }
+            Event::AppWillEnterBackground { .. } | Event::AppDidEnterBackground { .. } => {
+                self.backgrounded = true;
+                self.touch_points.clear();
+                if let Some(audio) = &mut self.audio {
+                    audio.clear();
+                }
+                self.log_event("entered background");
+            }
+            Event::AppWillEnterForeground { .. } | Event::AppDidEnterForeground { .. } => {
+                self.backgrounded = false;
+                self.frame_accumulator = 0.0;
+                self.last_tick = Instant::now();
+                self.log_event("entered foreground");
+            }
             Event::GamepadAdded { .. }
             | Event::GamepadRemoved { .. }
             | Event::JoyDeviceAdded { .. }
@@ -452,7 +495,15 @@ impl NesApp {
     /// Load a ROM; returns false (keeping the current machine running) on
     /// failure.
     fn load_rom(&mut self, path: &Path) -> bool {
-        let rom = match std::fs::read(path) {
+        let path = match resolve_rom_path(path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.rom_error = Some(error.clone());
+                self.log_event(&format!("cannot open ROM: {error}"));
+                return false;
+            }
+        };
+        let rom = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.rom_error = Some(format!("{}: {error}", path.display()));
@@ -473,7 +524,7 @@ impl NesApp {
             Ok(emulator) => {
                 self.rom_hash = crate::settings::rom_hash(&rom);
                 self.emulator = Some(emulator);
-                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf());
                 self.rom_path = Some(canonical.clone());
                 self.rom_error = None;
                 self.settings.recent_rom = Some(canonical);
@@ -541,7 +592,12 @@ impl NesApp {
                 emulator.set_buttons(0, Buttons::empty());
                 emulator.set_buttons(1, Buttons::empty());
             } else {
-                apply_input(emulator, ctx, &self.settings.keys, &self.gamepads);
+                let touch = if self.settings.touch_controls && !self.panel_open {
+                    touch_buttons(&self.touch_points)
+                } else {
+                    Buttons::empty()
+                };
+                apply_input(emulator, ctx, &self.settings.keys, &self.gamepads, touch);
             }
             let frame = emulator.run_frame();
             let image_arc = self.frame_image.get_or_insert_with(|| {
@@ -606,6 +662,11 @@ impl NesApp {
     }
 
     fn step_while_paused(&mut self, ctx: &Context) {
+        if self.backgrounded {
+            self.last_tick = Instant::now();
+            self.frame_accumulator = 0.0;
+            return;
+        }
         if self.paused {
             self.frame_accumulator = 0.0;
             self.last_tick = Instant::now();
@@ -718,6 +779,15 @@ impl NesApp {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F1)) {
             self.show_about = !self.show_about;
+        }
+    }
+
+    /// Open a ROM passed via an `ACTION_VIEW` intent (file manager "Open with").
+    #[cfg(target_os = "android")]
+    fn poll_android_intent(&mut self) {
+        if let Some(uri) = crate::android::take_pending_uri() {
+            self.log_event(&format!("received intent URI {uri}"));
+            self.load_rom(Path::new(&uri));
         }
     }
 
@@ -848,6 +918,8 @@ impl NesApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         self.poll_open_dialog();
+        #[cfg(target_os = "android")]
+        self.poll_android_intent();
         self.handle_dropped_files(ctx);
         self.handle_shortcuts(ctx);
         self.handle_capture(ctx);
@@ -881,9 +953,12 @@ impl NesApp {
         }
 
         self.top_bar(ui);
-        self.side_panel(ui);
+        if self.panel_open {
+            self.side_panel(ui);
+        }
         self.central_panel(ui);
         self.about_window(ctx);
+        self.touch_overlay(ctx);
         self.toast(ctx);
 
         // Keyboard input belongs to the game, not to the UI: surrender widget
@@ -912,6 +987,27 @@ impl NesApp {
     }
 }
 
+/// Resolve a ROM path for loading: Android SAF `content://` (and `file://`)
+/// URIs are copied into the app's files directory first; other paths are used
+/// as-is.
+fn resolve_rom_path(path: &Path) -> Result<PathBuf, String> {
+    if let Some(uri) = path
+        .to_str()
+        .filter(|uri| uri.starts_with("content://") || uri.starts_with("file://"))
+    {
+        #[cfg(target_os = "android")]
+        {
+            return crate::android::copy_uri_to_app_storage(uri)
+                .ok_or_else(|| format!("could not open {uri}"));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            return Err(format!("unsupported URI: {uri}"));
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
 fn game_key_from_egui(key: Key) -> Option<GameKey> {
     GameKey::ALL
         .iter()
@@ -923,7 +1019,11 @@ impl NesApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         egui::Panel::top("top").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let menu_label = if self.panel_open { "Hide Menu" } else { "Menu" };
+                if ui.button(menu_label).clicked() {
+                    self.panel_open = !self.panel_open;
+                }
                 if ui.button("Open ROM...").clicked() {
                     self.request_open_dialog(&ctx);
                 }
@@ -994,7 +1094,11 @@ impl NesApp {
                 ui.label(format!("ROM: {}", path.display()));
             }
             None => {
-                ui.label("No ROM loaded. Use Open ROM, drag a .nes file here, or pass a path on the command line.");
+                if cfg!(target_os = "android") {
+                    ui.label("No ROM loaded. Tap Open ROM to choose a .nes file.");
+                } else {
+                    ui.label("No ROM loaded. Use Open ROM, drag a .nes file here, or pass a path on the command line.");
+                }
             }
         }
         if let Some(error) = &self.rom_error {
@@ -1085,6 +1189,13 @@ impl NesApp {
     }
 
     fn controls_tab(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .checkbox(&mut self.settings.touch_controls, "Touch controls")
+            .changed()
+        {
+            self.settings_dirty = true;
+        }
+        ui.separator();
         ui.label("Keyboard");
         egui::Grid::new("keyboard-bindings")
             .num_columns(2)
@@ -1264,7 +1375,7 @@ impl NesApp {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.label(format!("NES Emulator {}", nes_core::VERSION));
-                ui.label("SDL3 + egui desktop frontend (F0).");
+                ui.label("SDL3 + egui frontend (desktop + Android).");
             });
         self.show_about = open;
     }
@@ -1273,7 +1384,11 @@ impl NesApp {
         egui::CentralPanel::default().show(ui, |ui| {
             if self.emulator.is_none() {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Open a ROM to start (Ctrl+O, drag and drop, or a path argument)");
+                    if cfg!(target_os = "android") {
+                        ui.label("Open a ROM to start (Open ROM...)");
+                    } else {
+                        ui.label("Open a ROM to start (Ctrl+O, drag and drop, or a path argument)");
+                    }
                 });
                 return;
             }
@@ -1297,6 +1412,65 @@ impl NesApp {
             let size = egui::vec2(w * scale, h * scale);
             ui.add(egui::Image::new((texture.id(), size)));
         });
+    }
+
+    /// Draw the on-screen touch gamepad over the game image.
+    fn touch_overlay(&mut self, ctx: &Context) {
+        if !self.settings.touch_controls || self.panel_open || self.emulator.is_none() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let pressed = if self.settings.touch_controls {
+            touch_buttons(&self.touch_points)
+        } else {
+            Buttons::empty()
+        };
+        egui::Area::new(egui::Id::unique("touch-overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let painter = ui.painter();
+                for button in &crate::input::TOUCH_BUTTONS {
+                    let [x, y, w, h] = button.rect;
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(
+                            screen.min.x + x * screen.width(),
+                            screen.min.y + y * screen.height(),
+                        ),
+                        egui::vec2(w * screen.width(), h * screen.height()),
+                    );
+                    let active = pressed.contains(button.button.bit());
+                    let fill = if active {
+                        egui::Color32::from_rgba_unmultiplied(120, 160, 255, 170)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(20, 24, 36, 130)
+                    };
+                    painter.rect_filled(rect, 10.0, fill);
+                    painter.rect_stroke(
+                        rect,
+                        10.0,
+                        egui::Stroke::new(1.5, egui::Color32::from_white_alpha(110)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let label = match button.button {
+                        crate::settings::PadButton::A => "A",
+                        crate::settings::PadButton::B => "B",
+                        crate::settings::PadButton::Up => "▲",
+                        crate::settings::PadButton::Down => "▼",
+                        crate::settings::PadButton::Left => "◀",
+                        crate::settings::PadButton::Right => "▶",
+                        crate::settings::PadButton::Start => "Start",
+                        crate::settings::PadButton::Select => "Select",
+                    };
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::proportional(16.0),
+                        egui::Color32::WHITE,
+                    );
+                }
+            });
     }
 
     fn toast(&mut self, ctx: &Context) {

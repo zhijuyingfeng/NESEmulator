@@ -301,7 +301,8 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
 - 平台层：`sdl3` 0.23 负责窗口、事件循环、音频、Gamepad、文件对话框；
   `egui-sdl3` 0.5（egui 0.38）负责 SDL3 事件到 egui 的翻译与 UI 渲染，
   渲染器按 `GLES3 → GL32 → SDL renderer` 自动回退。应用不依赖 winit/eframe。
-- 模块：`main.rs` 事件循环与参数（`--smoke-frames N` 冒烟、`--help`、`--version`）；
+- 模块：`lib.rs` 事件循环与参数（`--smoke-frames N` 冒烟、`--help`、`--version`；
+  `main.rs` 只是桌面入口，Android 由 `SDL_main` 调用同一个 `run()`）；
   `app.rs` 帧节拍（按 `Region::frames_per_second()` 的 wall-clock 累加器）、输入、
   纹理上传、面板（Game/Video/Controls/Saves/About）、6 个存档槽与设置保存；
   `audio.rs` SDL3 音频流（单声道→立体声，队列上限 0.35 s，超限清空）；
@@ -348,6 +349,29 @@ mirroring 映射）；`$3F00-$3FFF` 为调色板 RAM（含 `$3F10` 等镜像）�
   WebKit）；CI 的 `web` job 构建并冒烟，`pages` job 在 main 上部署到 GitHub Pages。
 - 限制见 [f2-web.md](./f2-web.md)。
 
+## Android 前端（F3，`android/` + `crates/nes-app`）
+
+- `android/`：Gradle 8.12 + AGP 8.9.1 工程；`NesActivity extends SDLActivity`
+  （SDL 3.4.22 Java 绑定），`getLibraries()` 返回 `nes_app`。`loadLibraries()`
+  在加载库后调用 Rust 的 `nativeInitSDLJNI`，转发 SDL 的 `JNI_OnLoad` 以注册
+  SDLActivity 的 native 方法。
+- Rust：`nes-app` 以 cdylib 输出 `libnes_app.so`，`SDL_main` 进入与桌面相同的
+  主循环；`android.rs` 通过 JNI 调用 `takePendingUri`/
+  `copyContentToAppStorage`；`build.rs` 在 Android 上静态链接 NDK 的
+  `libc++_static`/`libc++abi`（SDL3 的 HIDAPI C++ 对象）并保证 `-lc` 解析到
+  API 级别的动态 libc。
+- ROM 导入：SDL3 Android SAF 对话框与 `ACTION_VIEW` intent 都返回/传入 URI，
+  复制到应用私有 `files/roms/` 后按普通文件加载；最近 ROM 写入设置。
+- 输入：触屏虚拟手柄（多指、归一化窗口坐标，Android 默认开启，可在 Controls
+  关闭）、键盘、SDL3 手柄（两个端口）。侧栏在 Android 默认收起，`Menu` 按钮切换。
+- 生命周期/音频：处理 SDL3 的 App 前后台事件；Android 8.0+ 用 AAudio 低延迟
+  模式（`SDL_ANDROID_LOW_LATENCY_AUDIO=1`、`Game` 角色、1024 帧缓冲），旧设备
+  回退 OpenSL ES；Android 应用侧音频队列上限 180 ms。
+- 构建：`scripts/build-android.sh`（cargo-ndk + Gradle）输出 release APK/AAB；
+  签名环境变量与 debug key 回退见 `android/app/build.gradle`；CI `android` job
+  构建 arm64-v8a/armeabi-v7a/x86_64 并校验 APK。
+- 限制与真机验收清单见 [f3-android.md](./f3-android.md)。
+
 ## 无头工具
 
 ```bash
@@ -392,6 +416,8 @@ cargo run -p nes-headless -- --rom game.nes --frames 60 --wav audio.wav
     ROM 校验最终帧哈希。
   - `mapper-rom-tests`：用 `scripts/fetch-mapper-test-roms.sh` 下载 MMC1/CNROM/MMC3
     测试 ROM 子集，再用 `scripts/run-mapper-test-roms.sh` 运行，要求 `$6000 == 0`。
+  - `android`：安装 SDK 35 / NDK r28c / cargo-ndk，构建 arm64-v8a、armeabi-v7a、
+    x86_64 的 release APK 与 AAB，校验 APK 内的 `libnes_app.so` 与签名。
 - 更完整的 PPU ROM 测试结果（含未在 CI 运行的项）记录在 [ppu-tests.md](./ppu-tests.md)。
 - APU 测试记录与已知差异见 [apu-tests.md](./apu-tests.md)。
 - Mapper ROM 测试记录与已知差异见 [mapper-tests.md](./mapper-tests.md)。

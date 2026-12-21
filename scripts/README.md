@@ -2,6 +2,26 @@
 
 测试与构建辅助脚本。
 
+## build-android.sh
+
+构建 Android 前端（F3）：用 `cargo-ndk` 为 `arm64-v8a`/`armeabi-v7a` 等 ABI
+构建 `crates/nes-app` 的 cdylib，写入 `android/app/src/main/jniLibs/`，再执行
+Gradle 生成 release APK 与 AAB，输出到 `dist/android/`：
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+./scripts/build-android.sh
+ANDROID_ABIS="arm64-v8a armeabi-v7a x86_64" ./scripts/build-android.sh
+BUILD_AAB=0 ./scripts/build-android.sh
+```
+
+前置：JDK 17+、Android SDK platform 35 / build-tools 35.0.1、NDK r28c、
+Rust Android 目标、`cargo-ndk` 4.1.2。正式签名通过 `NES_ANDROID_KEYSTORE`、
+`NES_ANDROID_KEYSTORE_PASSWORD`、`NES_ANDROID_KEY_ALIAS`、
+`NES_ANDROID_KEY_PASSWORD` 配置；未配置时 release 回退 debug 证书。
+详见 [docs/f3-android.md](../docs/f3-android.md)。
+
 ## fetch-test-roms.sh
 
 下载第三方 nestest 测试 ROM 与 golden log 到 `tests/roms/`，带 SHA-256

@@ -340,6 +340,65 @@ impl Gamepads {
     }
 }
 
+/// On-screen touch button: normalized window rect (x, y, width, height) and
+/// the NES button it produces.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TouchButton {
+    pub button: PadButton,
+    pub rect: [f32; 4],
+}
+
+/// On-screen gamepad layout used on Android (bottom of the screen): D-pad on
+/// the left, A/B on the right, Select/Start in the middle.
+pub const TOUCH_BUTTONS: [TouchButton; 8] = [
+    TouchButton {
+        button: PadButton::Up,
+        rect: [0.10, 0.70, 0.11, 0.09],
+    },
+    TouchButton {
+        button: PadButton::Down,
+        rect: [0.10, 0.89, 0.11, 0.09],
+    },
+    TouchButton {
+        button: PadButton::Left,
+        rect: [0.01, 0.80, 0.10, 0.09],
+    },
+    TouchButton {
+        button: PadButton::Right,
+        rect: [0.20, 0.80, 0.10, 0.09],
+    },
+    TouchButton {
+        button: PadButton::B,
+        rect: [0.68, 0.89, 0.13, 0.10],
+    },
+    TouchButton {
+        button: PadButton::A,
+        rect: [0.84, 0.86, 0.14, 0.10],
+    },
+    TouchButton {
+        button: PadButton::Select,
+        rect: [0.38, 0.94, 0.11, 0.06],
+    },
+    TouchButton {
+        button: PadButton::Start,
+        rect: [0.52, 0.94, 0.11, 0.06],
+    },
+];
+
+/// Translate active touch points (normalized x/y) into NES buttons.
+pub fn touch_buttons(points: &[(u64, f32, f32)]) -> Buttons {
+    let mut buttons = Buttons::empty();
+    for &(_, x, y) in points {
+        for button in &TOUCH_BUTTONS {
+            let [bx, by, bw, bh] = button.rect;
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                buttons = buttons.union(button.button.bit());
+            }
+        }
+    }
+    buttons
+}
+
 /// Apply the current keyboard and gamepad state to the emulator.
 ///
 /// Keyboard drives controller port 0 and is merged with player 1's gamepad;
@@ -349,8 +408,9 @@ pub fn apply_input(
     ctx: &egui::Context,
     map: &KeyMap,
     gamepads: &Gamepads,
+    touch: Buttons,
 ) {
-    let mut port0 = Buttons::empty();
+    let mut port0 = touch;
     if !ctx.egui_wants_keyboard_input() {
         ctx.input(|input| {
             let keyboard = EguiKeyboard { input, map };
@@ -400,6 +460,32 @@ mod tests {
             stick_buttons(20_000, -20_000).bits(),
             (Buttons::RIGHT | Buttons::UP).bits()
         );
+    }
+
+    #[test]
+    fn touch_layout_maps_points_to_buttons() {
+        // Center of the A button rect.
+        let a = TOUCH_BUTTONS[5];
+        let x = a.rect[0] + a.rect[2] / 2.0;
+        let y = a.rect[1] + a.rect[3] / 2.0;
+        let buttons = touch_buttons(&[(1, x, y)]);
+        assert_eq!(buttons.bits(), PadButton::A.bit().bits());
+
+        // Multi-touch: D-pad Up + B simultaneously.
+        let up = TOUCH_BUTTONS[0];
+        let b = TOUCH_BUTTONS[4];
+        let buttons = touch_buttons(&[
+            (1, up.rect[0] + 0.01, up.rect[1] + 0.01),
+            (2, b.rect[0] + 0.01, b.rect[1] + 0.01),
+        ]);
+        assert_eq!(
+            buttons.bits(),
+            (PadButton::Up.bit() | PadButton::B.bit()).bits()
+        );
+
+        // Touching the game area does nothing.
+        assert!(touch_buttons(&[(3, 0.5, 0.3)]).is_empty());
+        assert!(touch_buttons(&[]).is_empty());
     }
 
     #[test]

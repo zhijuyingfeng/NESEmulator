@@ -1,0 +1,82 @@
+plugins {
+    id 'com.android.application'
+}
+
+def appVersion = '0.5.0'
+
+android {
+    namespace = 'io.github.zhijuyingfeng.nesemulator'
+    compileSdk = 35
+    buildToolsVersion = '35.0.1'
+    ndkVersion = '28.2.13676358'
+    if (System.getenv('ANDROID_NDK_HOME')) {
+        ndkPath = System.getenv('ANDROID_NDK_HOME')
+    }
+
+    defaultConfig {
+        applicationId = 'io.github.zhijuyingfeng.nesemulator'
+        minSdk = 21
+        targetSdk = 35
+        versionCode = 5
+        versionName = appVersion
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
+    }
+
+    signingConfigs {
+        release {
+            // Optional release signing: set NES_ANDROID_KEYSTORE,
+            // NES_ANDROID_KEYSTORE_PASSWORD, NES_ANDROID_KEY_ALIAS and
+            // NES_ANDROID_KEY_PASSWORD. Without them the release build is
+            // signed with the debug key so it can be installed for testing.
+            if (System.getenv('NES_ANDROID_KEYSTORE')) {
+                storeFile = file(System.getenv('NES_ANDROID_KEYSTORE'))
+                storePassword = System.getenv('NES_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('NES_ANDROID_KEY_ALIAS')
+                keyPassword = System.getenv('NES_ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            // Use the release key when configured, otherwise the debug key so
+            // an installable APK/AAB can still be produced for testing.
+            signingConfig = System.getenv('NES_ANDROID_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        abortOnError = false
+    }
+}
+
+// The Rust cdylib is produced by scripts/build-android.sh (cargo-ndk) and
+// copied into jniLibs. Fail with a clear message instead of packaging an APK
+// without libnes_app.so when someone runs Gradle directly on a fresh checkout.
+tasks.register('checkJniLibs') {
+    doLast {
+        def found = fileTree('src/main/jniLibs').matching {
+            include '**/libnes_app.so'
+        }.files
+        if (found.isEmpty()) {
+            throw new GradleException(
+                'libnes_app.so not found under android/app/src/main/jniLibs; ' +
+                'run ./scripts/build-android.sh first')
+        }
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'checkJniLibs'
+}

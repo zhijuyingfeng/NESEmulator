@@ -10,7 +10,11 @@ use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
 
 /// Maximum queued audio (in seconds) before old playback catches up; beyond
 /// this the queue is cleared to bound latency.
+#[cfg(not(target_os = "android"))]
 const MAX_QUEUED_SECONDS: f32 = 0.35;
+/// Android: keep the queue shorter for low-latency AAudio output.
+#[cfg(target_os = "android")]
+const MAX_QUEUED_SECONDS: f32 = 0.18;
 
 pub struct AudioOutput {
     stream: AudioStreamOwner,
@@ -170,12 +174,14 @@ mod tests {
     }
 
     #[test]
-    fn queue_overflow_cap_is_about_350ms() {
-        // 0.35 s at 48 kHz is ~16,800 frames (f32 0.35 is slightly below).
-        assert!(!queue_overflowed(0, 16_700, 48_000));
-        assert!(queue_overflowed(0, 16_900, 48_000));
-        assert!(queue_overflowed(16_000, 1_000, 48_000));
-        assert!(!queue_overflowed(0, 15_300, 44_100));
-        assert!(queue_overflowed(0, 15_600, 44_100));
+    fn queue_overflow_cap_matches_configured_seconds() {
+        let limit_48k = (48_000.0 * MAX_QUEUED_SECONDS) as u64;
+        assert!(!queue_overflowed(0, limit_48k - 100, 48_000));
+        assert!(queue_overflowed(0, limit_48k + 100, 48_000));
+        assert!(queue_overflowed(limit_48k, 1, 48_000));
+
+        let limit_44k = (44_100.0 * MAX_QUEUED_SECONDS) as u64;
+        assert!(!queue_overflowed(0, limit_44k - 100, 44_100));
+        assert!(queue_overflowed(0, limit_44k + 100, 44_100));
     }
 }

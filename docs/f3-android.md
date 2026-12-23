@@ -13,7 +13,9 @@
 - 启动/渲染：`NesActivity` 继承 SDL3 的 `SDLActivity`，`libnes_app.so` 静态链接
   SDL3，由 `SDL_main` 进入与桌面相同的 SDL3 + egui 主循环；默认横屏、全屏主题，
   画面按最近邻缩放。侧栏在 Android 默认收起，顶部 `Menu` 按钮可展开/收起，
-  触屏手柄在侧栏展开、未加载 ROM 时隐藏。
+  触屏手柄在侧栏展开、未加载 ROM 时隐藏。Android 默认全屏启动；egui 的顶栏/
+  侧栏和触屏手柄使用 `SDL_GetWindowSafeArea` 限制在安全区内，避开状态栏/通知栏、
+  导航栏和屏幕挖孔，避免系统栏拦截应用点击。
 - ROM 导入：
   - 应用内 `Open ROM...` 走 SDL3 的 Android SAF 对话框（`ACTION_OPEN_DOCUMENT`），
     返回的 `content://` URI 由 `NesActivity.copyContentToAppStorage` 复制到

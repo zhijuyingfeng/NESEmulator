@@ -565,7 +565,9 @@ impl Default for AppSettings {
         Self {
             volume: 0.6,
             integer_scale: true,
-            fullscreen: false,
+            // Android starts immersive so the status bar does not cover the UI;
+            // the top bar also respects the SDL window safe area.
+            fullscreen: cfg!(target_os = "android"),
             region: RegionSetting::Ntsc,
             sample_rate: 48_000,
             recent_rom: None,

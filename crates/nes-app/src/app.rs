@@ -584,6 +584,13 @@ impl NesApp {
         }
         let capture = self.capture.is_some();
         let volume = self.settings.volume;
+        let touch = if capture {
+            Buttons::empty()
+        } else if self.settings.touch_controls && !self.panel_open {
+            self.touch_input(ctx)
+        } else {
+            Buttons::empty()
+        };
         let started = Instant::now();
         let image;
         {
@@ -592,11 +599,6 @@ impl NesApp {
                 emulator.set_buttons(0, Buttons::empty());
                 emulator.set_buttons(1, Buttons::empty());
             } else {
-                let touch = if self.settings.touch_controls && !self.panel_open {
-                    touch_buttons(&self.touch_points)
-                } else {
-                    Buttons::empty()
-                };
                 apply_input(emulator, ctx, &self.settings.keys, &self.gamepads, touch);
             }
             let frame = emulator.run_frame();
@@ -952,11 +954,16 @@ impl NesApp {
             self.fps_window_frames = 0;
         }
 
-        self.top_bar(ui);
+        // Keep the UI inside the window's safe area. On Android this moves the
+        // top bar below the status bar/notification shade and avoids the system
+        // taking taps that were meant for the app.
+        let safe = self.safe_area_rect(ctx, ui.max_rect());
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(safe));
+        self.top_bar(&mut ui);
         if self.panel_open {
-            self.side_panel(ui);
+            self.side_panel(&mut ui);
         }
-        self.central_panel(ui);
+        self.central_panel(&mut ui);
         self.about_window(ctx);
         self.touch_overlay(ctx);
         self.toast(ctx);
@@ -1414,17 +1421,67 @@ impl NesApp {
         });
     }
 
+    /// The window's interactive safe area in egui points. On Android this
+    /// excludes the status bar/notification shade, navigation bar and display
+    /// cutout; on desktop SDL normally reports the whole window.
+    fn safe_area_rect(&self, ctx: &Context, fallback: egui::Rect) -> egui::Rect {
+        let Some(window) = &self.window else {
+            return fallback;
+        };
+        let Ok(safe) = window.safe_area() else {
+            return fallback;
+        };
+        let scale = ctx.pixels_per_point();
+        if !(scale.is_finite() && scale > 0.0) {
+            return fallback;
+        }
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(safe.x() as f32 / scale, safe.y() as f32 / scale),
+            egui::vec2(safe.width() as f32 / scale, safe.height() as f32 / scale),
+        );
+        let rect = rect.intersect(fallback);
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            rect
+        } else {
+            fallback
+        }
+    }
+
+    /// Convert active touch points from normalized window coordinates to the
+    /// window's safe area, then into NES buttons. The overlay and the input
+    /// path both use this mapping so what is drawn is what is pressed.
+    fn touch_input(&self, ctx: &Context) -> Buttons {
+        if self.touch_points.is_empty() {
+            return Buttons::empty();
+        }
+        let root = ctx.content_rect();
+        let safe = self.safe_area_rect(ctx, root);
+        if safe.width() <= 0.0 || safe.height() <= 0.0 {
+            return touch_buttons(&self.touch_points);
+        }
+        let points: Vec<(u64, f32, f32)> = self
+            .touch_points
+            .iter()
+            .map(|&(id, x, y)| {
+                let px = root.min.x + x * root.width();
+                let py = root.min.y + y * root.height();
+                (
+                    id,
+                    (px - safe.min.x) / safe.width(),
+                    (py - safe.min.y) / safe.height(),
+                )
+            })
+            .collect();
+        touch_buttons(&points)
+    }
+
     /// Draw the on-screen touch gamepad over the game image.
     fn touch_overlay(&mut self, ctx: &Context) {
         if !self.settings.touch_controls || self.panel_open || self.emulator.is_none() {
             return;
         }
-        let screen = ctx.content_rect();
-        let pressed = if self.settings.touch_controls {
-            touch_buttons(&self.touch_points)
-        } else {
-            Buttons::empty()
-        };
+        let screen = self.safe_area_rect(ctx, ctx.content_rect());
+        let pressed = self.touch_input(ctx);
         egui::Area::new(egui::Id::unique("touch-overlay"))
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
